@@ -5,6 +5,9 @@
 *.log
 *.log.*
 
+# Saved chat conversation (your questions and the answers)
+conversation.json*
+
 # Python / uv
 .venv/
 __pycache__/

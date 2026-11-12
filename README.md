@@ -17,6 +17,7 @@ Model si sám rozdělí práci: vyhledá nabídky, otevře stránku produktu, zk
 | `tests/` | Automatické testy (`pytest`), běží bez internetu a bez klíčů |
 | `jev_filter.py` | Volitelný filtr: model Jev seřadí výsledky hledání podle požadavků (viz níže) |
 | `agent_logging.py` | Nastavení logování: stručný výpis do konzole a podrobný soubor `agent.log` |
+| `conversation.py` | Paměť konverzace pro chat: co se pamatuje a ukládání do `conversation.json` |
 | `test_queries.py` | 5 ukázkových dotazů proti skutečnému LLM, s kontrolou, které nástroje se použily |
 | `try_tool.py` | Pomocný skript: zavolá jeden nástroj ručně, bez LLM |
 | `check_connection.py` | Pomocný skript: ověří, že klíč `OPENAI_API_KEY` funguje |
@@ -49,6 +50,10 @@ Potřebuješ Python 3.12+ a [uv](https://docs.astral.sh/uv/).
    uv run main.py "Kolik je 1199 EUR v korunách?"
    ```
    Bez zadaného dotazu se aplikace zeptá sama.
+4. Nebo spusť **interaktivní chat**, kde každá otázka může navazovat na předchozí (viz „Chat a historie konverzace“):
+   ```bash
+   uv run main.py --chat
+   ```
 
 Další příkazy:
 
@@ -77,6 +82,14 @@ Uživatel ─► LLM ──► potřebuje nástroj? ── ne ─► finální o
 3. Python každý požadavek zvaliduje a nástroj spustí. Nezávislé nástroje z jednoho kola běží **paralelně** (`ThreadPoolExecutor`).
 4. Výsledky se vrátí LLM. Ten může požádat o další nástroje (kola na sebe navazují) nebo odpovědět.
 5. Smyčka má limit 10 kol, aby se nezacyklila.
+
+## Chat a historie konverzace
+
+`uv run main.py --chat` spustí interaktivní režim. Každá další otázka může navazovat na předchozí, např. „Kolik je 1199 EUR v korunách?“ a potom „A kolik je to ve švýcarských francích?“. Příkazy: `/new` začne novou konverzaci a `/exit` (nebo Ctrl+D) chat ukončí. Pokud selže volání OpenAI, vypíše se chyba a stejnou otázku lze zadat znovu, historie se nezměnila.
+
+- **Co se pamatuje:** po dokončení každé otázky se uloží jen **otázka a finální odpověď**, ne volání nástrojů a jejich výsledky. Historie zůstává malá. Následná otázka se tak může spolehnout na to, co řekla předchozí *odpověď* (cena, produkt, odkaz), ne na podrobnosti, které byly jen ve výsledku nástroje. Pamatuje se posledních 10 otázek (`MAX_TURNS` v `conversation.py`), starší se zahazují.
+- **Uložení:** po každé odpovědi se konverzace zapíše do čitelného `conversation.json` (vedle kódu, mimo Git). Zápis je atomický, takže pád programu soubor nepoškodí. Při dalším `--chat` se v konverzaci pokračuje. Poškozený nebo cizí soubor se ignoruje (s varováním v logu) a začne se znovu.
+- **Cache:** historie se jen přidává na konec a dříve odeslané zprávy se nepřepisují. V měření na třech navazujících otázkách přišlo z cache OpenAI při druhé otázce 1 069 z 1 116 vstupních tokenů a při třetí 1 113 z 1 167.
 
 ## Tokeny a náklady
 
@@ -135,11 +148,12 @@ Omezení: Jev posuzuje jen krátký úryvek a nevidí celou stránku. Na jemné 
 
 ## Automatické testy
 
-`uv run pytest` spustí 56 testů za zlomek sekundy. Nepotřebují internet ani API klíče, protože HTTP volání i OpenAI jsou nahrazené falešnými.
+`uv run pytest` spustí 80 testů za zlomek sekundy. Nepotřebují internet ani API klíče, protože HTTP volání i OpenAI jsou nahrazené falešnými.
 
 - **`tests/test_tools.py`** (nástroje): validace argumentů, chybové stavy (neplatný JSON, neznámý nástroj, chybějící klíč, 404, výpadek sítě), zkracování výstupu a tvar schémat pro LLM.
 - **`tests/test_main.py`** (smyčka): odpověď bez nástroje, návrat výsledku nástroje do LLM, chyba nástroje, **souběžné** spuštění více nástrojů se zachováním `tool_call_id`, na sebe navazující kola, vynucená odpověď v posledním kole a převod chyb OpenAI na srozumitelné hlášky. LLM zde nahrazuje předem připravený scénář odpovědí.
 - **`tests/test_jev_filter.py`** (filtr Jev): řazení a výpočet skóre, rozlišení „popřeno“ a „neuvedeno“, ořez na nejlepší výsledky, tvar dotazu na Jev, výsledek bez hodnocení se řadí na konec a návrat k původnímu pořadí, když Jev selže úplně.
+- **`tests/test_conversation.py`** a část **`tests/test_main.py`** (historie a chat): zapamatování otázky a finální odpovědi bez volání nástrojů, limit posledních 10 otázek, uložení a načtení (čeština čitelně, atomický zápis, poškozený soubor se ignoruje), historie se při selhání LLM nezmění, další otázka začíná přesně tím, čím začínala předchozí (kvůli cache), příkazy `/new`, `/exit`, Ctrl+D, opakování po chybě a přepínač `--chat`.
 - **`tests/test_logging.py`** (logování): co jde na konzoli a co do souboru, nezdvojování řádků při opakovaném nastavení, logování chyb nástrojů a Jev jako varování a logování kroků, plných výsledků, tokenů a finální odpovědi.
 
 Pro kontrolu jsem do kódu úmyslně zanesl tři chyby (nástroje po jednom místo souběžně, poslední kolo nevypne nástroje, odstraněná validace částky) a každou chytil právě ten test, který ji má hlídat.
@@ -171,11 +185,11 @@ Dotaz s paralelním voláním: „Kolik je 100 EUR, 100 GBP, 100 USD a 100 CHF v
 
 ## Implementované bonusy
 
-- **Automatické testy** (`pytest`, 56 testů bez internetu)
+- **Automatické testy** (`pytest`, 80 testů bez internetu)
 - **Logování** (modul `logging`: konzole + rotující soubor `agent.log`)
 - **Rychlý filtr před LLM** (Jev přes OpenRouter, volitelný)
 - Validace dat přes **Pydantic**
-- **Logování** jednotlivých kroků do konzole
 - **Paralelní volání** nezávislých nástrojů
 - Nástroje využívající **externí API** (Tavily, Frankfurter)
-- Jednoduché **CLI** (dotaz jako argument nebo interaktivně)
+- **Vlastní CLI**: jednorázový dotaz, nebo interaktivní chat (`--chat`)
+- **Ukládání historie konverzace** do `conversation.json`, s navázáním při dalším spuštění

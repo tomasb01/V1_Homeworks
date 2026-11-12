@@ -192,3 +192,143 @@ def test_openai_failures_become_readable_errors(monkeypatch, failure, expected_m
 
     with pytest.raises(main.LLMError, match=expected_message):
         main.ask_llm([{"role": "user", "content": "ahoj"}], tool_choice="auto")
+
+
+# ---------- conversation history ----------
+
+def test_history_goes_before_the_new_question_and_only_the_answer_is_remembered(monkeypatch):
+    llm = ScriptedLLM(
+        reply(tool_calls=[tool_call("c1", "convert_currency", {})]),
+        reply("29 163 Kč"),
+    )
+    monkeypatch.setattr(main, "ask_llm", llm)
+    monkeypatch.setattr(main, "execute_tool", lambda name, args: {"result": 29163.28})
+    history = [{"role": "user", "content": "Ahoj"}, {"role": "assistant", "content": "Dobrý den"}]
+
+    main.run("Kolik je 1199 EUR v korunách?", history)
+
+    sent = llm.requests[0]["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+    assert sent[1]["content"] == "Ahoj" and sent[-1]["content"] == "Kolik je 1199 EUR v korunách?"
+    assert history == [
+        {"role": "user", "content": "Ahoj"},
+        {"role": "assistant", "content": "Dobrý den"},
+        {"role": "user", "content": "Kolik je 1199 EUR v korunách?"},
+        {"role": "assistant", "content": "29 163 Kč"},  # the tool call and its result are not kept
+    ]
+
+
+def test_history_is_unchanged_when_the_llm_call_fails(monkeypatch):
+    def failing_llm(messages, tool_choice):
+        raise main.LLMError("Cannot reach OpenAI.")
+
+    monkeypatch.setattr(main, "ask_llm", failing_llm)
+    history = [{"role": "user", "content": "Ahoj"}, {"role": "assistant", "content": "Dobrý den"}]
+
+    with pytest.raises(main.LLMError):
+        main.run("další otázka", history)
+
+    assert history == [{"role": "user", "content": "Ahoj"}, {"role": "assistant", "content": "Dobrý den"}]
+
+
+def test_next_turn_starts_with_exactly_what_the_previous_turn_started_with(monkeypatch):
+    """What was sent before is sent again at the same place, so the provider's prompt cache can be used."""
+    llm = ScriptedLLM(reply("První odpověď"), reply("Druhá odpověď"))
+    monkeypatch.setattr(main, "ask_llm", llm)
+    history: list[dict] = []
+
+    main.run("první otázka", history)
+    main.run("druhá otázka", history)
+
+    turn_one, turn_two = llm.requests[0]["messages"], llm.requests[1]["messages"]
+    assert turn_two[: len(turn_one)] == turn_one  # system prompt and the first question are untouched
+    assert [m["content"] for m in turn_two[1:]] == ["první otázka", "První odpověď", "druhá otázka"]
+
+
+# ---------- interactive chat ----------
+
+def run_chat(monkeypatch, tmp_path, typed: list, fake_run=None):
+    """Runs main.chat() with scripted keyboard input and a fake main.run(); returns the history file path."""
+    inputs = iter(typed)
+
+    def fake_input(prompt=""):
+        item = next(inputs)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def echo_run(question, history):
+        main.conversation.remember(history, question, f"re: {question}")
+        return f"re: {question}", []
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(main, "run", fake_run or echo_run)
+    path = tmp_path / "chat.json"
+    main.chat(path)
+    return path
+
+
+def test_chat_answers_saves_and_ends_on_exit(monkeypatch, tmp_path, capsys):
+    path = run_chat(monkeypatch, tmp_path, ["Ahoj", "", "/exit"])
+
+    assert "New conversation." in capsys.readouterr().out
+    assert main.conversation.load(path) == [
+        {"role": "user", "content": "Ahoj"},
+        {"role": "assistant", "content": "re: Ahoj"},
+    ]
+
+
+def test_chat_shows_the_answer(monkeypatch, tmp_path, capsys):
+    run_chat(monkeypatch, tmp_path, ["Ahoj", "/exit"])
+    assert "Assistant: re: Ahoj" in capsys.readouterr().out
+
+
+def test_chat_continues_a_saved_conversation(monkeypatch, tmp_path, capsys):
+    saved = [{"role": "user", "content": "dřívější otázka"}, {"role": "assistant", "content": "dřívější odpověď"}]
+    main.conversation.save(saved, tmp_path / "chat.json")
+    seen = []
+
+    def spy_run(question, history):
+        seen.append([m["content"] for m in history])
+        return "ok", []
+
+    run_chat(monkeypatch, tmp_path, ["a co dál?", "/exit"], fake_run=spy_run)
+
+    assert "Continuing the saved conversation (1 earlier questions)." in capsys.readouterr().out
+    assert seen == [["dřívější otázka", "dřívější odpověď"]]  # the LLM gets the earlier turn
+
+
+def test_new_forgets_the_conversation_and_clears_the_file(monkeypatch, tmp_path, capsys):
+    path = run_chat(monkeypatch, tmp_path, ["Ahoj", "/new", "/exit"])
+
+    assert "Started a new conversation." in capsys.readouterr().out
+    assert main.conversation.load(path) == []
+
+
+def test_a_failed_question_can_be_asked_again(monkeypatch, tmp_path, capsys):
+    attempts = []
+
+    def flaky_run(question, history):
+        attempts.append(question)
+        if len(attempts) == 1:
+            raise main.LLMError("Cannot reach OpenAI.")
+        main.conversation.remember(history, question, "teď to šlo")
+        return "teď to šlo", []
+
+    path = run_chat(monkeypatch, tmp_path, ["otázka", "otázka", "/exit"], fake_run=flaky_run)
+
+    output = capsys.readouterr().out
+    assert "Error: Cannot reach OpenAI." in output and "Assistant: teď to šlo" in output
+    assert len(main.conversation.load(path)) == 2  # remembered once, only after it worked
+
+
+@pytest.mark.parametrize("ending", [EOFError(), KeyboardInterrupt()], ids=["Ctrl+D", "Ctrl+C"])
+def test_chat_ends_quietly_on_ctrl_d_and_ctrl_c(monkeypatch, tmp_path, ending):
+    run_chat(monkeypatch, tmp_path, [ending])  # no exception escapes
+
+
+def test_command_line_accepts_a_question_or_chat_but_not_both():
+    assert main.parse_args(["Kolik", "je", "100", "EUR?"]).question == ["Kolik", "je", "100", "EUR?"]
+    assert main.parse_args(["--chat"]).chat is True
+    with pytest.raises(SystemExit):
+        main.parse_args(["--chat", "otázka"])
