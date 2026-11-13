@@ -1,28 +1,124 @@
-# Tool calling s LLM: hledání produktu, kontrola obrázku a převod měny
+# Hlídač nabídek: tool calling s LLM (hledání produktu, kontrola obrázku, převod měny)
 
-Python aplikace, která komunikuje s LLM (OpenAI) a nechá model samostatně rozhodnout, jestli k odpovědi potřebuje nástroj. Aplikace nástroj skutečně spustí, výsledek vrátí modelu a ten z něj složí finální odpověď.
+Python aplikace, která komunikuje s LLM (OpenAI) a nechá model **samostatně rozhodnout, jaké nástroje potřebuje**, aby odpověděl. Aplikace nástroje skutečně spustí, jejich výsledky (nebo chyby) vrátí modelu a ten z nich složí finální odpověď.
 
-Typický dotaz, na který je aplikace postavená:
+## Use case
+
+**Problém.** Najít nejlevnější konkrétní produkt (například černý MacBook s čipem M5 v Německu) je ruční práce: projít srovnávače cen, ověřit, že nabídka odpovídá variantě (barva, čip, nové zboží), podívat se na fotku a přepočítat cenu na koruny. Aplikace to udělá z jedné věty.
+
+**Vstup:**
 
 > Najdi nejlevnější černý Apple MacBook M5 v Německu, ověř podle obrázku, že je černý, a cenu převeď do CZK.
 
-Model si sám rozdělí práci: vyhledá nabídky, otevře stránku produktu, zkontroluje obrázek a nakonec převede cenu.
+**Výstup (skutečný běh):**
 
-## Obsah repozitáře
+> Nejlevnější nabídka, kterou jsem našel, je **Apple MacBook Pro 14″ s čipem M5, Space Black** za **1 689 €** na německém srovnávači idealo. Obrázek produktu potvrzuje, že je černý. Při aktuálním kurzu je to přibližně **41 176 Kč**.
+>
+> Idealo uvádí cenu „od“; konkrétního prodejce a přesnou konfiguraci nejlevnější nabídky se mi nepodařilo ověřit.
 
-| Soubor | Účel |
+**Proč právě tento případ.** Přirozeně vyžaduje vše, co zadání po tool callingu chce: několik různých nástrojů, **řetězení** (cena z webu je vstupem převodu měny), **souběžná volání** (kontrola obrázku a převod jsou na sobě nezávislé) a hodně míst, kde se něco **pokazí** (stránka se nenačte, obrázek nejde stáhnout, měna neexistuje). Aplikace není omezená na notebooky: stejně funguje pro jiný produkt, zemi i měnu.
+
+## Flow
+
+### Jeden dotaz krok za krokem
+
+Tohle je skutečný průběh dotazu výše (časy z konzole):
+
+```
+Uživatel: „Najdi nejlevnější černý MacBook M5 v Německu, ověř obrázek, cenu v CZK“
+│
+├─ Kolo 1   LLM ► web_search(query, country=germany, requirements=[např. černý, základní M5, nové zboží, obchod v Německu])
+│           Tavily vrátí kandidáty ► Jev je souběžně ohodnotí ► LLM dostane nejlepší se skóre             (2,9 s)
+│
+├─ Kolo 2   LLM ► read_page(stránka srovnávače idealo, „nejnižší cena nového MacBooku Pro 14 M5“)
+│           Python vrátí text stránky s cenami                                                              (0,3 s)
+│
+├─ Kolo 3   LLM ► check_image(fotka produktu, „je to Space Black?“)      ┐ souběžně
+│           LLM ► convert_currency(1689 EUR ► CZK)                        ┘                                 (3,3 s)
+│           „Yes, it appears to be Space Black.“   ·   41 176,13 CZK
+│
+└─ Konec    LLM ► finální odpověď: cena v EUR i CZK, co se ověřilo a co ne
+```
+
+Model v každém kole vidí všechny dosavadní výsledky a sám se rozhoduje, co dál. Pořadí volání není napevno v kódu: kód jen nabízí nástroje a spouští ty, které si model vyžádá.
+
+### Obecná smyčka (`main.py`)
+
+```
+Uživatel ─► LLM ──► potřebuje nástroj? ── ne ─► finální odpověď
+              ▲            │ ano
+              │            ▼
+              │   validace argumentů (Pydantic)
+              │            ▼
+              │   spuštění nástrojů (souběžně)
+              │            ▼
+              └──── výsledky (nebo chyby) zpět do LLM
+```
+
+1. Uživatel zadá dotaz, ten se spolu s popisem nástrojů pošle LLM.
+2. LLM buď odpoví rovnou, nebo požádá o jeden či více nástrojů.
+3. Python každý požadavek zvaliduje a nástroj spustí. Nezávislé nástroje z jednoho kola běží **paralelně** (`ThreadPoolExecutor`).
+4. Výsledky se vrátí LLM. Ten může požádat o další nástroje (kola na sebe navazují) nebo odpovědět.
+5. Smyčka má limit 10 kol. V posledním kole se nástroje vypnou a LLM musí odpovědět s tím, co našel, a říct, co neověřil.
+
+Když nástroj selže (neplatné argumenty, 404, nedostupná služba), nespadne nic: chyba se vrátí modelu jako výsledek `{"error": "..."}` a ten na ni zareaguje, například zkusí jiný obrázek, nebo uživateli řekne, že ověření nešlo.
+
+### Kdo co dělá
+
+| Součást | Úloha |
 |:--|:--|
-| `main.py` | Hlavní logika: smyčka s LLM a spouštění nástrojů |
-| `tools.py` | Implementace nástrojů, jejich validace a schémata pro LLM (oddělené od hlavní logiky) |
-| `tests/` | Automatické testy (`pytest`), běží bez internetu a bez klíčů |
-| `jev_filter.py` | Volitelný filtr: model Jev seřadí výsledky hledání podle požadavků (viz níže) |
-| `agent_logging.py` | Nastavení logování: stručný výpis do konzole a podrobný soubor `agent.log` |
-| `conversation.py` | Paměť konverzace pro chat: co se pamatuje a ukládání do `conversation.json` |
-| `test_queries.py` | 5 ukázkových dotazů proti skutečnému LLM, s kontrolou, které nástroje se použily |
-| `try_tool.py` | Pomocný skript: zavolá jeden nástroj ručně, bez LLM |
-| `check_connection.py` | Pomocný skript: ověří, že klíč `OPENAI_API_KEY` funguje |
-| `pyproject.toml` | Seznam závislostí |
-| `.env.example` | Šablona pro API klíče (bez skutečných klíčů) |
+| **LLM (OpenAI)** | Rozumí dotazu, rozhoduje, které nástroje zavolat a s jakými argumenty, a píše finální odpověď |
+| **Python (`main.py`, `tools.py`)** | Validuje argumenty, nástroje skutečně spouští, ošetřuje chyby a drží smyčku |
+| **Tavily** | Hledání na webu a čtení stránek |
+| **Jev (volitelně)** | Rychlé a levné hrubé třídění výsledků hledání před LLM |
+| **OpenAI vision** | Odpovídá na otázky o obrázku |
+| **Frankfurter (ECB)** | Aktuální kurzy měn |
+
+## Jak jsem k tomu přistoupil
+
+### Postup
+
+1. **Vybral jsem use case**, který přirozeně potřebuje řetězení, souběh a selhání (viz výše), a zvolil nástroje podle něj: hledání na webu, čtení stránky, kontrola obrázku a převod měny.
+2. **Nástroje jsem postavil samostatně a ověřil je bez LLM.** `tools.py` obsahuje implementaci, validaci i schémata, `try_tool.py` zavolá jeden nástroj ručně. Dokud nástroje nefungovaly a neuměly selhat srozumitelně, LLM jsem do hry nepouštěl.
+3. **Pak smyčka**: nejdřív jednoduchá verze, která nástroje spouští po jednom, potom souběžné spouštění nezávislých nástrojů.
+4. **Chyby a limity**: každá chyba nástroje se vrací modelu, selhání OpenAI se překládá na srozumitelnou hlášku a smyčka má strop kol.
+5. **Pět testovacích scénářů** ze zadání a na nich jsem odhaloval, co ještě nefunguje (viz další tabulka).
+6. **Bonusy až nakonec**, vždy jako samostatný krok s měřením: testy, Jev filtr, logování, úspora tokenů, historie konverzace.
+
+### Co jsem po cestě zjistil a jak jsem to změnil
+
+Důležité je, že každé rozhodnutí vychází z něčeho, co jsem viděl v logu nebo naměřil, ne z odhadu.
+
+| Co se stalo | Co jsem zjistil | Řešení |
+|:--|:--|:--|
+| Cena z úryvků hledání nebyla spolehlivá | Úryvek často cenu neobsahuje, nebo ji nespojuje s konkrétní variantou. Celá stránka srovnávače má až 28 000 znaků, většinou filtry | Přidal jsem nástroj `read_page`, který vrací jen části stránky relevantní k dotazu |
+| Kontrola barvy z popisků obrázků | Zkoušel jsem využít popisky obrázků, které vrací Tavily. Byly hrubé a někdy mylné (stříbrný notebook vs. „tmavě šedá“ podle vision modelu) | `check_image` vždy volá vision model: je jednodušší i přesnější |
+| Dotaz se zacyklil, 10 kol bez odpovědi | LLM hledal přesného prodejce, kterého stránka srovnávače neuvádí. Moje testy přitom hlásily PASS, protože kontrolovaly jen použité nástroje | V posledním kole se nástroje vypnou a LLM musí odpovědět s tím, co ví. Prompt říká, kdy přestat. Opravil jsem test, aby bez odpovědi selhal |
+| Selhání OpenAI by ukončilo program | Špatný klíč, vyčerpaný kredit nebo výpadek sítě by skončily dlouhým výpisem chyby (vyčerpaný kredit se při testování opravdu objevil) | Jedno místo (`ask_llm`), které je překládá na srozumitelné hlášky. Krátké výpadky OpenAI knihovna sama zopakuje |
+| Chtěl jsem rychlý filtr před LLM (Jev) | První verze s otázkou ano/ne hlásila „není nové zboží“ i tam, kde text o stavu zboží mlčel | Tři možnosti místo dvou: splněno, popřeno, neuvedeno. Mlčení už se netrestá jako rozpor |
+| Jev ohodnotil M5 Pro jako M5 | U vágního požadavku „čip je Apple M5“ měl model s čipem M5 **Pro** skóre 1,00 | Prompt vede LLM k přesným formulacím („základní M5, ne M5 Pro nebo Max“), s nimiž ho Jev správně vyřadil |
+| Dotaz „žral“ tokeny | V logu: výsledky nástrojů mají dohromady ~6 000 tokenů, ale vstup LLM ~40 000, protože se každý výsledek posílá znovu při každém kroku | Limity velikosti výsledků u zdroje (vstup při stejném kroku o 15 až 45 % menší) |
+| Zhuštění starých výsledků nepomohlo | Přepsání staré zprávy zahodí cache OpenAI. Cache pokrývala jen 1 065 tokenů místo ~2 500, takže úspora ~450 tokenů na krok vycházela ve ztrátě | Zhuštění jsem odstranil. Historie se jen přidává na konec a test hlídá, že se dříve odeslané zprávy nepřepisují |
+
+### Zásady, kterými jsem se řídil
+
+- **Měřit, než něco optimalizuji**, a nepovedenou úpravu vrátit zpět (zhuštění historie).
+- **Každou změnu ověřit testem a živým během.** Automatické testy jdou bez internetu a klíčů, a spolehlivost jsem ověřil tím, že jsem do kódu úmyslně zanesl chyby a sledoval, jestli je testy chytí.
+- **Nepřikrášlovat.** Model má v promptu napsáno, ať uvádí jen to, co viděl ve výsledcích nástrojů, a řekne, co nešlo ověřit. Při kontrole odpovědí jsem tvrzení (například prodejce nebo barvu) porovnával s úplnými výsledky nástrojů v `agent.log`.
+
+## Splnění zadání
+
+| Požadavek | Kde |
+|:--|:--|
+| Celý workflow dotaz → LLM → nástroj → výsledek zpět → odpověď | `main.py`, funkce `run()` |
+| Alespoň 3 různé nástroje | 4 nástroje v `tools.py` |
+| Dotaz s více než jedním nástrojem, více po sobě jdoucích tool callů | Testovací dotaz 4, viz Flow |
+| Zpracování a validace argumentů od LLM | Pydantic modely, funkce `execute_tool()` |
+| Ošetření chyby nástroje a reakce LLM na ni | `execute_tool()` vrací `{"error": ...}`, testovací dotaz 5 |
+| Oddělení nástrojů od hlavní logiky | `tools.py` vs. `main.py` |
+| API klíč mimo zdrojový kód a mimo Git | `.env` (v `.gitignore`), šablona `.env.example` |
+| Alespoň 5 testovacích dotazů pro 5 scénářů | `test_queries.py`, tabulka níže |
+| README, závislosti, popis nástrojů, ukázkové dotazy | Tento soubor a `pyproject.toml` |
 
 ## Spuštění
 
@@ -64,24 +160,52 @@ uv run test_queries.py 4    # jen dotaz číslo 4
 uv run try_tool.py convert_currency '{"amount": 100, "from_currency": "EUR", "to_currency": "CZK"}'
 ```
 
-## Jak to funguje
+## Obsah repozitáře
 
-```
-Uživatel ─► LLM ──► potřebuje nástroj? ── ne ─► finální odpověď
-              ▲            │ ano
-              │            ▼
-              │   validace argumentů (Pydantic)
-              │            ▼
-              │   spuštění nástrojů (souběžně)
-              │            ▼
-              └──── výsledky (nebo chyby) zpět do LLM
-```
+| Soubor | Účel |
+|:--|:--|
+| `main.py` | Hlavní logika: smyčka s LLM, spouštění nástrojů a chat |
+| `tools.py` | Implementace nástrojů, jejich validace a schémata pro LLM (oddělené od hlavní logiky) |
+| `tests/` | Automatické testy (`pytest`), běží bez internetu a bez klíčů |
+| `jev_filter.py` | Volitelný filtr: model Jev seřadí výsledky hledání podle požadavků (viz níže) |
+| `agent_logging.py` | Nastavení logování: stručný výpis do konzole a podrobný soubor `agent.log` |
+| `conversation.py` | Paměť konverzace pro chat: co se pamatuje a ukládání do `conversation.json` |
+| `test_queries.py` | 5 ukázkových dotazů proti skutečnému LLM, s kontrolou, které nástroje se použily |
+| `try_tool.py` | Pomocný skript: zavolá jeden nástroj ručně, bez LLM |
+| `check_connection.py` | Pomocný skript: ověří, že klíč `OPENAI_API_KEY` funguje |
+| `pyproject.toml` | Seznam závislostí |
+| `.env.example` | Šablona pro API klíče (bez skutečných klíčů) |
 
-1. Uživatel zadá dotaz, ten se spolu s popisem nástrojů pošle LLM.
-2. LLM buď odpoví rovnou, nebo požádá o jeden či více nástrojů.
-3. Python každý požadavek zvaliduje a nástroj spustí. Nezávislé nástroje z jednoho kola běží **paralelně** (`ThreadPoolExecutor`).
-4. Výsledky se vrátí LLM. Ten může požádat o další nástroje (kola na sebe navazují) nebo odpovědět.
-5. Smyčka má limit 10 kol, aby se nezacyklila.
+## Nástroje
+
+| Nástroj | Co dělá | Argumenty | Externí služba |
+|:--|:--|:--|:--|
+| `web_search` | Hledání na webu, vrací výsledky (název, URL, úryvek) a URL obrázků | `query`, volitelně `country`, `max_results` (1–5), `requirements` (viz Jev filtr) | Tavily Search, volitelně Jev přes OpenRouter |
+| `read_page` | Otevře stránku a vrátí jen části relevantní k dotazu (např. cenu konkrétní varianty) a obrázky ze stránky | `url`, `query` | Tavily Extract |
+| `check_image` | Pošle obrázek z URL vision modelu a odpoví na otázku o něm (např. barva produktu) | `image_url`, `question` | OpenAI (vision) |
+| `convert_currency` | Převod částky podle aktuálního kurzu | `amount` (> 0), `from_currency`, `to_currency` | Frankfurter (kurzy ECB, bez klíče) |
+
+### Volitelný filtr Jev (rychlé řazení výsledků před LLM)
+
+[Jev](https://typesafe.ai/blog/introducing-system-one-models-and-jev) je model od TypeSafe AI, který **nepíše text, ale rozhoduje**: na zadané otázky vrací pravděpodobnosti, rychle (stovky ms) a levně. Hodí se tedy na hrubé třídění, které nemusí dělat drahý LLM.
+
+Když LLM volá `web_search` s parametrem `requirements` (krátká ověřitelná tvrzení odvozená z dotazu, např. „Produkt je černý“, „Obchod je v Německu“), proběhne:
+
+1. Tavily vrátí až 10 kandidátů.
+2. Pro každý kandidát se souběžně zavolá Jev, který ke každému požadavku vybere jednu ze tří možností: **splněno**, **popřeno** (text říká opak) nebo **neuvedeno** (text o tom mlčí). Rozlišení „popřeno“ a „neuvedeno“ je důležité, protože úryvek často o vlastnosti (např. nové vs. repasované zboží) prostě nemluví.
+3. Skóre výsledku je průměr přes požadavky (neuvedeno = půl bodu). LLM dostane jen nejlepší výsledky, každý se skóre `match` a seznamy `contradicts` a `not_confirmed`, tedy co ještě ověřit na stránce nástrojem `read_page`.
+
+Jev ohodnotí kolem sedmi výsledků zhruba za půl sekundy. Filtr je **volitelný**: bez `OPENROUTER_API_KEY`, nebo když Jev selže, se `web_search` chová jako dřív a výsledek jen obsahuje poznámku, že požadavky nebyly použity. Výsledek, který Jev nestihl ohodnotit, se nezahodí, ale zařadí na konec.
+
+Omezení: Jev posuzuje jen krátký úryvek a nevidí celou stránku. Na jemné rozdíly je citlivý na formulaci požadavku: u vágního „čip je Apple M5“ dostal model s čipem M5 **Pro** stejné skóre jako M5, u přesného „základní M5, ne M5 Pro nebo Max“ ho správně vyřadil. Systémový prompt proto LLM vede k přesným formulacím.
+
+### Validace a chyby
+
+- Argumenty od LLM přijdou jako text (JSON). Každý nástroj má vstupní **Pydantic model**, který zkontroluje typy, povinná pole, rozsahy a zakáže pole navíc. Ze stejného modelu se generuje schéma nástroje pro LLM, takže validace a popis nemohou být nekonzistentní.
+- Funkce `execute_tool()` v `tools.py` **nikdy nevyhodí výjimku**. Neplatný JSON, neplatné argumenty, neznámý nástroj i selhání služby (síť, 404, vypršený čas) vrátí jako `{"error": "..."}`.
+- Chybu dostane LLM jako výsledek nástroje a může na ni reagovat: opravit argumenty, zkusit jiný zdroj, nebo uživateli problém vysvětlit.
+- Selhání samotného volání OpenAI (špatný klíč, překročený limit, výpadek sítě, vypršený čas) se vypíše jako srozumitelná hláška. Krátké výpadky OpenAI knihovna sama zopakuje (až 3×).
+- Smyčka má limit 10 kol. V posledním kole se nástroje vypnou a LLM musí odpovědět s tím, co našel, a říct, co neověřil.
 
 ## Chat a historie konverzace
 
@@ -115,37 +239,6 @@ Soubor `agent.log` je v `.gitignore`, protože může obsahovat dotazy a výsled
 
 Samotné moduly nic nenastavují při importu, logování se zapne jen voláním `setup_logging()` ve `main.py` a `test_queries.py`. Automatické testy tedy žádný soubor nevytvářejí.
 
-## Nástroje
-
-| Nástroj | Co dělá | Argumenty | Externí služba |
-|:--|:--|:--|:--|
-| `web_search` | Hledání na webu, vrací výsledky (název, URL, úryvek) a URL obrázků | `query`, volitelně `country`, `max_results` (1–5), `requirements` (viz Jev filtr) | Tavily Search, volitelně Jev přes OpenRouter |
-| `read_page` | Otevře stránku a vrátí jen části relevantní k dotazu (např. cenu konkrétní varianty) a obrázky ze stránky | `url`, `query` | Tavily Extract |
-| `check_image` | Pošle obrázek z URL vision modelu a odpoví na otázku o něm (např. barva produktu) | `image_url`, `question` | OpenAI (vision) |
-| `convert_currency` | Převod částky podle aktuálního kurzu | `amount` (> 0), `from_currency`, `to_currency` | Frankfurter (kurzy ECB, bez klíče) |
-
-### Volitelný filtr Jev (rychlé řazení výsledků před LLM)
-
-[Jev](https://typesafe.ai/blog/introducing-system-one-models-and-jev) je model od TypeSafe AI, který **nepíše text, ale rozhoduje**: na zadané otázky vrací pravděpodobnosti, rychle (stovky ms) a levně. Hodí se tedy na hrubé třídění, které nemusí dělat drahý LLM.
-
-Když LLM volá `web_search` s parametrem `requirements` (krátká ověřitelná tvrzení odvozená z dotazu, např. „Produkt je černý“, „Obchod je v Německu“), proběhne:
-
-1. Tavily vrátí až 10 kandidátů.
-2. Pro každý kandidát se souběžně zavolá Jev, který ke každému požadavku vybere jednu ze tří možností: **splněno**, **popřeno** (text říká opak) nebo **neuvedeno** (text o tom mlčí). Rozlišení „popřeno“ a „neuvedeno“ je důležité, protože úryvek často o vlastnosti (např. nové vs. repasované zboží) prostě nemluví.
-3. Skóre výsledku je průměr přes požadavky (neuvedeno = půl bodu). LLM dostane jen nejlepší výsledky, každý se skóre `match` a seznamy `contradicts` a `not_confirmed`, tedy co ještě ověřit na stránce nástrojem `read_page`.
-
-Jev ohodnotí kolem sedmi výsledků zhruba za půl sekundy. Filtr je **volitelný**: bez `OPENROUTER_API_KEY`, nebo když Jev selže, se `web_search` chová jako dřív a výsledek jen obsahuje poznámku, že požadavky nebyly použity. Výsledek, který Jev nestihl ohodnotit, se nezahodí, ale zařadí na konec.
-
-Omezení: Jev posuzuje jen krátký úryvek a nevidí celou stránku. Na jemné rozdíly je citlivý na formulaci požadavku: u vágního „čip je Apple M5“ dostal model s čipem M5 **Pro** stejné skóre jako M5, u přesného „základní M5, ne M5 Pro nebo Max“ ho správně vyřadil. Systémový prompt proto LLM vede k přesným formulacím.
-
-### Validace a chyby
-
-- Argumenty od LLM přijdou jako text (JSON). Každý nástroj má vstupní **Pydantic model**, který zkontroluje typy, povinná pole, rozsahy a zakáže pole navíc. Ze stejného modelu se generuje schéma nástroje pro LLM, takže validace a popis nemohou být nekonzistentní.
-- Funkce `execute_tool()` v `tools.py` **nikdy nevyhodí výjimku**. Neplatný JSON, neplatné argumenty, neznámý nástroj i selhání služby (síť, 404, vypršený čas) vrátí jako `{"error": "..."}`.
-- Chybu dostane LLM jako výsledek nástroje a může na ni reagovat: opravit argumenty, zkusit jiný zdroj, nebo uživateli problém vysvětlit.
-- Selhání samotného volání OpenAI (špatný klíč, překročený limit, výpadek sítě, vypršený čas) se vypíše jako srozumitelná hláška. Krátké výpadky OpenAI knihovna sama zopakuje (až 3×).
-- Smyčka má limit 10 kol. V posledním kole se nástroje vypnou a LLM musí odpovědět s tím, co našel, a říct, co neověřil.
-
 ## Automatické testy
 
 `uv run pytest` spustí 80 testů za zlomek sekundy. Nepotřebují internet ani API klíče, protože HTTP volání i OpenAI jsou nahrazené falešnými.
@@ -160,7 +253,7 @@ Pro kontrolu jsem do kódu úmyslně zanesl tři chyby (nástroje po jednom mís
 
 ## Testovací dotazy a očekávané chování
 
-Ukázkové dotazy proti skutečnému LLM se spouštějí pomocí `uv run test_queries.py`. Protože LLM není deterministický, test kontroluje jen to, **které nástroje se použily**, ne přesný text odpovědi.
+Ukázkové dotazy proti skutečnému LLM se spouštějí pomocí `uv run test_queries.py`. Protože LLM není deterministický, test kontroluje jen to, **které nástroje se použily** (a že vznikla skutečná odpověď), ne přesný text odpovědi.
 
 | # | Scénář | Dotaz | Očekávané chování |
 |:--|:--|:--|:--|
@@ -176,9 +269,9 @@ Dotaz s paralelním voláním: „Kolik je 100 EUR, 100 GBP, 100 USD a 100 CHF v
 
 ## Známá omezení
 
-- **Výsledky se mění.** Hledání na webu i rozhodování LLM nejsou deterministické. Stejný dotaz 4 může vrátit jiného prodejce a jinou cenu. Ceny pocházejí ze stránek srovnávačů a jsou orientační (bez dopravy, mohou být zastaralé).
+- **Výsledky se mění.** Hledání na webu i rozhodování LLM nejsou deterministické. Stejný dotaz 4 může vrátit jiného prodejce, jinou cenu i jiný model (např. MacBook Air v barvě Midnight místo MacBooku Pro). Ceny pocházejí ze stránek srovnávačů a jsou orientační (bez dopravy, mohou být zastaralé).
 - **„Nejlevnější“ znamená nejlevnější z nalezených nabídek**, ne ověřené minimum celého trhu.
-- **Obrázek nemusí odpovídat přesné variantě.** Srovnávače jako Geizhals sami uvádějí, že obrázky nemusí odpovídat skutečným produktům. Barva se proto bere hlavně z textu produktové stránky a obrázek ji doplňuje.
+- **Obrázek nemusí odpovídat přesné variantě.** Srovnávače jako Geizhals sami uvádějí, že obrázky nemusí odpovídat skutečným produktům. Barva se proto bere hlavně z textu produktové stránky a obrázek ji doplňuje. Vision model je u hraničních odstínů (Space Black, Midnight) opatrný a odpovídá „vypadá černě“ nebo „spíš tmavě šedě“.
 - Některé servery stahování obrázků blokují. Tento případ nástroj `check_image` vrátí jako chybu a LLM zkusí jiný obrázek.
 - Kurzy Frankfurter jsou z ECB a o víkendu je k dispozici poslední pracovní den.
 - Volání služeb (OpenAI, Tavily) stojí peníze nebo čerpají limit. Dotaz 4 obnáší řádově deset volání nástrojů a několik kol LLM, stojí zlomky dolaru a trvá kolem půl minuty.
