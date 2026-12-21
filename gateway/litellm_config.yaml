@@ -1,0 +1,23 @@
+# A small local AI gateway for this project: LiteLLM in front of Ollama.
+# The app asks for an ALIAS (restaurant-chat, restaurant-embed), never a model name.
+# To change a model (a bigger one, a cloud one) edit this file only.
+#
+#   LITELLM_MASTER_KEY=<a key of your choice> litellm --config gateway/litellm_config.yaml --host 127.0.0.1 --port 24000
+# (127.0.0.1: reachable from this machine and from Docker containers, not from the network)
+model_list:
+  - model_name: restaurant-chat
+    litellm_params:
+      model: ollama_chat/qwen3.8:27b
+      api_base: http://localhost:11434
+  - model_name: restaurant-embed
+    litellm_params:
+      model: ollama/bge-m3
+      api_base: http://localhost:11434
+
+# Ollama does not know some OpenAI parameters that LangChain sends (parallel_tool_calls):
+# drop them instead of answering 400.
+litellm_settings:
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

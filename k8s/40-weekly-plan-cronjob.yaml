@@ -1,0 +1,37 @@
+# WHY CronJob: the trigger is a clock ("every Sunday 20:00") and the work is short: it ends as soon as
+# the draft waits for the chef. Nothing has to run in between, so no Deployment.
+#
+# Safety against duplicates:
+#  - concurrencyPolicy Forbid: a slow run is never overlapped by the next one
+#  - the run is keyed by the week (thread "order-<Monday>"), and the database allows ONE active order per week,
+#    so a repeated or restarted run cannot create a second order
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: weekly-plan
+  namespace: restaurant
+spec:
+  schedule: "0 20 * * 0"          # Sunday 20:00
+  timeZone: Europe/Prague
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600   # a missed start (cluster down) may still run within an hour
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900  # hard stop for a stuck run
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: plan
+              image: restaurant-app:0.1
+              imagePullPolicy: IfNotPresent
+              command: [python, -m, restaurant.cli, plan]
+              envFrom:
+                - configMapRef: {name: restaurant-config}
+                - secretRef: {name: restaurant-secrets}
+              resources:
+                requests: {cpu: 100m, memory: 192Mi}
+                limits: {memory: 512Mi}

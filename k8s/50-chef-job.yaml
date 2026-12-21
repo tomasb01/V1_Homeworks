@@ -1,0 +1,24 @@
+# WHY Job: each chef command (show / approve / reject) is a one-off task that runs and ends.
+# This file is a TEMPLATE: scripts/chef.sh fills in the name and arguments and applies it, e.g.
+#   scripts/chef.sh show
+#   scripts/chef.sh approve --set 1=20
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: chef-COMMAND
+  namespace: restaurant
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: chef
+          image: restaurant-app:0.1
+          imagePullPolicy: IfNotPresent
+          command: [python, -m, restaurant.cli]
+          args: [ARGS]
+          envFrom:
+            - configMapRef: {name: restaurant-config}
+            - secretRef: {name: restaurant-secrets}

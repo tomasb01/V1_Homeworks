@@ -1,0 +1,48 @@
+# WHY Deployment + Service: the MCP server is a long-running, stateless service that other pods call
+# over HTTP. All state is in PostgreSQL, so Kubernetes may restart or replace it at any time.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server
+  namespace: restaurant
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mcp-server}
+  template:
+    metadata:
+      labels: {app: mcp-server}
+    spec:
+      containers:
+        - name: mcp-server
+          image: restaurant-app:0.1
+          imagePullPolicy: IfNotPresent     # the image is imported into k3d, not pulled
+          command: [python, -m, restaurant.mcp_server, --http]
+          env:
+            - {name: MCP_HOST, value: 0.0.0.0}
+            - {name: MCP_PORT, value: "8010"}
+          envFrom:
+            - configMapRef: {name: restaurant-config}
+            - secretRef: {name: restaurant-secrets}
+          ports:
+            - containerPort: 8010
+          readinessProbe:
+            tcpSocket: {port: 8010}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: 8010}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 384Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server
+  namespace: restaurant
+spec:
+  selector: {app: mcp-server}
+  ports:
+    - port: 8010

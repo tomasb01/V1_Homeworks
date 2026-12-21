@@ -1,0 +1,21 @@
+# WHY Job: loading the test data is a one-off task that must run to completion and then stop.
+# Re-running it is safe: without --force it refuses to touch existing tables.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed
+  namespace: restaurant
+spec:
+  backoffLimit: 6                 # Postgres may still be starting: let Kubernetes retry
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: seed
+          image: restaurant-app:0.1
+          imagePullPolicy: IfNotPresent
+          command: [python, -m, restaurant.seed]
+          args: ["--db", "postgresql://restaurant@postgres:5432/restaurant"]
+          envFrom:
+            - secretRef: {name: restaurant-secrets}
