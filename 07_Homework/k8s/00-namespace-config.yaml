@@ -1,0 +1,23 @@
+# Namespace + non-secret settings. Secrets are NOT here: see scripts/k8s_secret.sh.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: restaurant
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: restaurant-config
+  namespace: restaurant
+data:
+  # PostgreSQL holds both the business data and the LangGraph checkpoints (password comes from the Secret as PGPASSWORD)
+  RESTAURANT_DB: postgresql://restaurant@postgres:5432/restaurant
+  CHECKPOINT_URL: postgresql://restaurant@postgres:5432/restaurant
+  # the agent talks to its tools only through this MCP server
+  MCP_URL: http://mcp-server:8010/mcp
+  # the model gateway runs on the developer's machine (LiteLLM in front of Ollama).
+  # host.docker.internal works from pods on Docker Desktop; host.k3d.internal does not.
+  LITELLM_BASE_URL: http://host.docker.internal:24000/v1
+  CHAT_ALIAS: restaurant-chat
+  EMBED_ALIAS: restaurant-embed
+  RESTAURANT_SEARCH: hybrid

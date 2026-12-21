@@ -1,0 +1,54 @@
+# WHY StatefulSet: the database runs all the time and owns data that must survive a restart.
+# A StatefulSet gives the pod a stable name and keeps its PersistentVolumeClaim when the pod is
+# deleted or rescheduled. A Deployment would treat the pod as disposable.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: restaurant
+spec:
+  clusterIP: None            # headless: the pod is reached by its stable DNS name
+  selector: {app: postgres}
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: restaurant
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - {name: POSTGRES_USER, value: restaurant}
+            - {name: POSTGRES_DB, value: restaurant}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: restaurant-secrets, key: PGPASSWORD}}
+          readinessProbe:
+            exec: {command: [pg_isready, -U, restaurant, -d, restaurant]}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}

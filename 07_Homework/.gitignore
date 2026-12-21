@@ -1,0 +1,18 @@
+# Secrets: real keys live only here, never in the repository
+.env
+
+# Local databases and logs
+data/*.db
+data/*.db-*
+data/*.json
+*.log
+
+# Python / uv
+.venv/
+__pycache__/
+.pytest_cache/
+
+.DS_Store
+
+# stray test artefacts
+private/
