@@ -146,6 +146,12 @@ Potřebuješ Python 3.12+ a [uv](https://docs.astral.sh/uv/).
    uv run main.py "Kolik je 1199 EUR v korunách?"
    ```
    Bez zadaného dotazu se aplikace zeptá sama.
+   Bez `uv` lze závislosti nainstalovat z `requirements.txt` (Python 3.12+) a spustit přes `python`:
+   ```bash
+   python -m venv .venv && source .venv/bin/activate
+   pip install -r requirements.txt
+   python main.py "Kolik je 1199 EUR v korunách?"
+   ```
 4. Nebo spusť **interaktivní chat**, kde každá otázka může navazovat na předchozí (viz „Chat a historie konverzace“):
    ```bash
    uv run main.py --chat
