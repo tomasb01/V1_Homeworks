@@ -27,9 +27,10 @@ Model si sám rozdělí práci: vyhledá nabídky, otevře stránku produktu, zk
 
 Potřebuješ Python 3.12+ a [uv](https://docs.astral.sh/uv/).
 
-1. Přejdi do složky projektu:
+1. Naklonuj repozitář a přejdi do jeho složky:
    ```bash
-   cd 01_llm_api/X_Homework/01_Homework
+   git clone https://github.com/tomasb01/V1_Homeworks.git
+   cd V1_Homeworks
    ```
 2. Vytvoř soubor `.env` ze šablony a vyplň své klíče:
    ```bash
