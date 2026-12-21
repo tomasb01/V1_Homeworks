@@ -1,15 +1,6 @@
-# Secrets: real API keys live only here, never in the repository
+# Secrets and local files never belong in the repository (each homework has its own, more detailed .gitignore)
 .env
-
-# Log files (may contain search queries and tool results)
 *.log
-*.log.*
-
-# Saved chat conversation (your questions and the answers)
-conversation.json*
-
-# Python / uv
 .venv/
 __pycache__/
-
 .DS_Store

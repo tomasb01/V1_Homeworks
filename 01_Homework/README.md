@@ -127,7 +127,7 @@ Potřebuješ Python 3.12+ a [uv](https://docs.astral.sh/uv/).
 1. Naklonuj repozitář a přejdi do jeho složky:
    ```bash
    git clone https://github.com/tomasb01/V1_Homeworks.git
-   cd V1_Homeworks
+   cd V1_Homeworks/01_Homework
    ```
 2. Vytvoř soubor `.env` ze šablony a vyplň své klíče:
    ```bash

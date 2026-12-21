@@ -1,0 +1,15 @@
+# Secrets: real API keys live only here, never in the repository
+.env
+
+# Log files (may contain search queries and tool results)
+*.log
+*.log.*
+
+# Saved chat conversation (your questions and the answers)
+conversation.json*
+
+# Python / uv
+.venv/
+__pycache__/
+
+.DS_Store
