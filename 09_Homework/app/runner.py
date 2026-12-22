@@ -83,6 +83,17 @@ def explain_failure(error: BaseException) -> str:
     return f"Neočekávaná chyba: {type(error).__name__}: {str(error)[:200]}"
 
 
+TRUST_HINT = ("Složka pravděpodobně ještě není důvěryhodná, proto Claude Code ignoruje povolení z .claude/settings.json. "
+              "Otevřete ji jednou příkazem 'claude' a potvrďte důvěru (viz README, první otevření složky).")
+
+
+def blocked_message(body: str) -> str:
+    """The text shown for a refused tool call; a missing permission usually means the folder was never trusted."""
+    if "haven't granted" in body or "requested permissions" in body:
+        return f"{body[:200]} {TRUST_HINT}"
+    return body[:300]
+
+
 RESULT_PROBLEMS = {
     "error_max_turns": f"Agent překročil limit kroků ({MAX_TURNS}) a byl zastaven. Zkuste dotaz zjednodušit.",
     "error_max_budget_usd": f"Agent překročil limit ceny jednoho spuštění ({MAX_BUDGET_USD} USD) a byl zastaven.",
@@ -138,7 +149,7 @@ async def run_agent(button: str, prompt: str, query_fn: Callable = query, sessio
                     for block in message.content:
                         if isinstance(block, ToolResultBlock) and block.is_error:
                             body = block.content if isinstance(block.content, str) else str(block.content)
-                            yield {"type": "blocked", "name": tool_names.get(block.tool_use_id, "?"), "message": body[:300]}
+                            yield {"type": "blocked", "name": tool_names.get(block.tool_use_id, "?"), "message": blocked_message(body)}
                 elif isinstance(message, ResultMessage):
                     if message.is_error:
                         text = RESULT_PROBLEMS.get(message.subtype) or (message.result or "Agent skončil chybou.")

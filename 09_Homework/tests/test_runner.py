@@ -172,3 +172,18 @@ async def test_a_made_up_session_id_is_refused_before_anything_runs():
     fake = script(result())
     out = [e async for e in runner.run_agent("1", "dotaz", query_fn=fake, session_id="../../etc/passwd")]
     assert out[-1]["type"] == "error" and not fake.calls
+
+
+async def test_a_missing_permission_tells_the_user_to_trust_the_folder():
+    msg = "Claude requested permissions to use mcp__restaurant-data__get_stock, but you haven't granted it yet."
+    out = await events("2", "dotaz", script(
+        init([{"name": "restaurant-data", "status": "connected"}]),
+        assistant(ToolUseBlock(id="t1", name="mcp__restaurant-data__get_stock", input={"ingredient": "vejce"})),
+        UserMessage(content=[ToolResultBlock(tool_use_id="t1", content=msg, is_error=True)]),
+        result()))
+    [blocked] = [e for e in out if e["type"] == "blocked"]
+    assert "důvěryhodná" in blocked["message"] and "claude" in blocked["message"]
+
+
+async def test_other_refusals_keep_their_own_text():
+    assert runner.blocked_message("BLOCKED by the recipe guard: zápis jen do recipes/") == "BLOCKED by the recipe guard: zápis jen do recipes/"
