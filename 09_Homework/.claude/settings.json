@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "enableAllProjectMcpServers": true,
+  "permissions": {
+    "allow": [
+      "Read(./recipes/**)",
+      "Read(./docs/**)",
+      "Read(./.claude/skills/**)",
+      "Grep",
+      "Glob",
+      "Edit(./recipes/*.md)",
+      "Skill(recipe-format)",
+      "Bash(./scripts/archive_recipe.sh:*)",
+      "mcp__restaurant-data__get_stock",
+      "mcp__restaurant-data__list_stock",
+      "mcp__restaurant-data__get_order",
+      "mcp__restaurant-data__list_orders",
+      "Bash(./scripts/list_recipes.sh:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./**/.env)",
+      "Read(./.env.*)",
+      "Bash(rm:*)",
+      "Bash(sudo:*)",
+      "Bash(curl:*)",
+      "WebFetch",
+      "WebSearch",
+      "Read(./mcp_server/**)",
+      "Read(./data/**)",
+      "Read(./app/**)",
+      "Read(./tests/**)",
+      "Read(./scripts/**)",
+      "Read(./logs/**)",
+      "Read(./.claude/hooks/**)",
+      "Read(./.mcp.json)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\"",
+            "timeout": 5,
+            "statusMessage": "Kontrola zápisu do receptů..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/audit.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

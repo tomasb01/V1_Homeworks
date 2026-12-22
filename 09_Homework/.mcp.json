@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "restaurant-data": {
+      "command": "uv",
+      "args": ["run", "--quiet", "python", "-m", "mcp_server.server"],
+      "env": {
+        "RESTAURANT_DB": "${RESTAURANT_DB:-}",
+        "RESTAURANT_MCP_BROKEN": "${RESTAURANT_MCP_BROKEN:-}"
+      }
+    }
+  }
+}

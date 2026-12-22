@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="cs">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vinohradské dobroty – agenti</title>
+<style>
+  :root { --ink:#222; --mut:#666; --line:#ddd; --bg:#faf8f4; --acc:#7a1f2b; --ok:#1d6b3a; --err:#a11a1a; }
+  * { box-sizing: border-box }
+  body { font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--bg); margin: 0 }
+  main { max-width: 820px; margin: 0 auto; padding: 20px 16px }
+  h1 { font-size: 1.4rem; margin: 0 0 4px } .sub { color: var(--mut); margin: 0 0 16px }
+  label { font-weight: 600 }
+  textarea { width: 100%; min-height: 90px; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px }
+  .buttons { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0 }
+  button { font: inherit; padding: 10px 16px; border: 1px solid var(--acc); border-radius: 8px; background: #fff; color: var(--acc); cursor: pointer; flex: 1 1 200px }
+  button small { display: block; color: var(--mut); font-size: .78rem } button:hover:not(:disabled) { background: var(--acc); color: #fff }
+  button:hover:not(:disabled) small { color: #f3d9dc } button:disabled { opacity: .5; cursor: wait }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 12px 0 }
+  #answer { white-space: pre-wrap; min-height: 3em } .mut { color: var(--mut); font-size: .92rem }
+  .msg-err { border-color: var(--err); color: var(--err); background: #fff5f5 } .msg-blocked { border-color: #d9a400; background: #fffbea }
+  .turn { margin: 14px 0 } .you { background: #efe7da; border-radius: 8px; padding: 8px 12px; white-space: pre-wrap }
+  .ans { white-space: pre-wrap; min-height: 1.5em; margin-top: 6px } .meta { color: var(--mut); font-size: .85rem }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px }
+  #newchat { flex: 0 0 auto; padding: 4px 12px; font-size: .9rem }
+  code { background: #f1ece4; padding: 1px 5px; border-radius: 4px }
+</style>
+<main>
+  <h1>Vinohradské dobroty – agenti</h1>
+  <p class="sub">Napište dotaz a vyberte agenta. Odpověď se zobrazuje průběžně.</p>
+
+  <div class="row"><b>Konverzace</b> <button id="newchat" type="button">Nová konverzace</button></div>
+  <div id="chat" class="card" aria-live="polite"><span class="mut" id="empty">Zatím nic. Napište dotaz a vyberte agenta.
+    Každý agent si pamatuje svou část konverzace, takže na odpověď můžete navázat.</span></div>
+
+  <label for="prompt">Dotaz</label>
+  <textarea id="prompt" maxlength="2000" placeholder="Například: Kolik máme ve skladu vajec?"></textarea>
+
+  <div class="buttons" id="buttons"></div>
+  <div id="problems"></div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  let running = false;
+  let sessions = {};          // button -> session_id: each agent continues its own conversation
+
+  fetch('/api/agents').then(r => r.json()).then(agents => {
+    $('buttons').innerHTML = '';
+    agents.forEach(a => {
+      const b = document.createElement('button');
+      b.dataset.button = a.button;
+      b.innerHTML = `Agent ${a.button}<small>${a.label}</small>`;
+      b.onclick = () => run(a.button);
+      $('buttons').append(b);
+    });
+  });
+
+  $('newchat').onclick = () => {
+    if (running) return;
+    sessions = {}; $('chat').innerHTML = '<span class="mut">Nová konverzace. Napište dotaz a vyberte agenta.</span>'; $('problems').innerHTML = '';
+  };
+  $('prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); const b = document.querySelector('#buttons button'); if (b) b.click(); } });
+
+  function problem(kind, text) {
+    const d = document.createElement('div'); d.className = 'card msg-' + kind; d.textContent = text; $('problems').append(d);
+  }
+  function el(cls, text) { const d = document.createElement('div'); d.className = cls; if (text) d.textContent = text; return d; }
+
+  async function run(button) {
+    if (running) return;
+    const prompt = $('prompt').value.trim();
+    $('problems').innerHTML = '';
+    if (!prompt) { problem('err', 'Napište dotaz.'); return; }
+    running = true;
+    document.querySelectorAll('button').forEach(b => b.disabled = true);
+    if ($('chat').querySelector('.mut:not(.meta)') && !$('chat').querySelector('.turn')) $('chat').innerHTML = '';
+    const turn = el('turn'), you = el('you', prompt), who = el('meta'), ans = el('ans'), tl = el('meta'), stats = el('meta');
+    turn.append(you, who, ans, tl, stats); $('chat').append(turn);
+    $('prompt').value = '';                       // ready for the next message
+    turn.scrollIntoView({ block: 'end' });
+    const tools = [];
+    try {
+      const response = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                 body: JSON.stringify({ button, prompt, session_id: sessions[button] || null }) });
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, nl).trim(); buffer = buffer.slice(nl + 1);
+          if (line) handle(JSON.parse(line), button, { who, ans, tl, stats }, tools);
+        }
+      }
+    } catch (e) {
+      problem('err', 'Spojení se serverem se přerušilo. Zkuste to znovu.');
+    } finally {
+      running = false; document.querySelectorAll('button').forEach(b => b.disabled = false);
+      $('prompt').focus();
+    }
+  }
+
+  function handle(ev, button, ui, tools) {
+    if (ev.type === 'start') ui.who.textContent = `${ev.label} (.claude/agents/${ev.agent}.md)${sessions[button] ? ', navazuje na předchozí odpověď' : ''}`;
+    else if (ev.type === 'text') ui.ans.textContent += ev.text;
+    else if (ev.type === 'tool') {
+      tools.push(ev.name + (ev.input ? ` (${ev.input})` : ''));
+      ui.tl.textContent = 'Nástroje: ' + tools.join(', ');
+    }
+    else if (ev.type === 'blocked') problem('blocked', `Zablokováno – ${ev.name}: ${ev.message}`);
+    else if (ev.type === 'done') {
+      if (ev.session_id) sessions[button] = ev.session_id;
+      ui.stats.textContent = `Hotovo: ${ev.turns} kroků, ${ev.seconds} s, cena ${ev.cost_usd.toFixed(4)} USD`;
+    }
+    else if (ev.type === 'error') problem('err', ev.message);
+  }
+</script>
+</html>
