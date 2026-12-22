@@ -15,7 +15,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: chef
-          image: restaurant-app:0.1
+          image: restaurant-app:0.5
           imagePullPolicy: IfNotPresent
           command: [python, -m, restaurant.cli]
           args: [ARGS]

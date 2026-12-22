@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: mcp-server
-          image: restaurant-app:0.1
+          image: restaurant-app:0.5
           imagePullPolicy: IfNotPresent     # the image is imported into k3d, not pulled
           command: [python, -m, restaurant.mcp_server, --http]
           env:

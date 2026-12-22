@@ -13,7 +13,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: seed
-          image: restaurant-app:0.1
+          image: restaurant-app:0.5
           imagePullPolicy: IfNotPresent
           command: [python, -m, restaurant.seed]
           args: ["--db", "postgresql://restaurant@postgres:5432/restaurant"]

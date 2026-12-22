@@ -1,0 +1,54 @@
+# WHY Deployment + Service: the chef's page must be reachable whenever he opens it (Monday morning, or two
+# days later), so it runs all the time. It keeps no state of its own: the draft and the waiting run live in
+# PostgreSQL, so Kubernetes may restart or replace the pod and the chef loses nothing.
+#
+# The Service is ClusterIP on purpose: the page can send an order, so it is NOT published to the network.
+# Open it with:   kubectl -n restaurant port-forward svc/chef-web 8080:80     ->   http://127.0.0.1:8080
+# Login: user "kuchar", password in the Secret (see README).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chef-web
+  namespace: restaurant
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: chef-web}
+  template:
+    metadata:
+      labels: {app: chef-web}
+    spec:
+      containers:
+        - name: chef-web
+          image: restaurant-app:0.5
+          imagePullPolicy: IfNotPresent
+          command: [python, -m, restaurant.web]
+          env:
+            - {name: WEB_HOST, value: 0.0.0.0}
+            - {name: WEB_PORT, value: "8080"}
+          envFrom:
+            - configMapRef: {name: restaurant-config}
+            - secretRef: {name: restaurant-secrets}
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 384Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chef-web
+  namespace: restaurant
+spec:
+  selector: {app: chef-web}
+  ports:
+    - port: 80
+      targetPort: 8080
