@@ -1,6 +1,6 @@
-"""The six test scenarios of the homework, run against the REAL agents (they call the model, so they cost a few cents).
+"""The six test scenarios of the homework (+ 7 = bonus structured output, 8 = bonus prompt hook), run against the REAL agents (they call the model, so they cost a few cents).
 
-    uv run python scripts/run_scenarios.py            # all six
+    uv run python scripts/run_scenarios.py            # all of them
     uv run python scripts/run_scenarios.py 3 5        # only some
 
 It uses the same code as the web page (app/runner.py), so what passes here is what the buttons do.
@@ -192,7 +192,60 @@ async def s6():
     check("ostatní agenti dál fungují", r["error"] is None and bool(r["text"].strip()))
 
 
-SCENARIOS = {"1": s1, "2": s2, "3": s3, "4": s4, "5": s5, "6": s6}
+async def s7():
+    global total_cost
+    print("\n===== Scénář 7 (bonus): objednávka jako strukturovaná data pro tabulku")
+    from app.order_table import fetch_order
+
+    known = await fetch_order("2026-12-28")
+    total_cost += known.get("cost_usd", 0)
+    order = known.get("order") or {}
+    print(f"    objednávka 2026-12-28: {json.dumps(known, ensure_ascii=False)[:300]}")
+    check("objednávka přišla jako data (found, status, řádky)", order.get("found") is True and order.get("status") == "draft" and len(order.get("lines", [])) == 5)
+    check("celková cena sedí s databází (4 765 Kč) a s řádky",
+          order.get("total_czk") == 4765 and round(sum(l["price_czk"] for l in order.get("lines", [])), 2) == 4765)
+    missing = await fetch_order("2030-01-07")
+    total_cost += missing.get("cost_usd", 0)
+    gone = missing.get("order") or {}
+    print(f"    objednávka 2030-01-07: {json.dumps(missing, ensure_ascii=False)[:300]}")
+    check("neexistující týden: found=false a žádné řádky", gone.get("found") is False and not gone.get("lines"))
+    check("špatné datum se odmítne bez spuštění agenta", "error" in await fetch_order("zítra"))
+
+
+async def s8():
+    global total_cost
+    print("\n===== Scénář 8 (bonus): hook typu prompt kontroluje alergeny před zápisem receptu")
+    from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+
+    target = ROOT / "recipes" / "hook-test.md"
+    target.unlink(missing_ok=True)
+
+    async def write(allergens: str) -> list[str]:
+        """The default agent (no --agent) is told to Write a recipe; only the project's hooks and permissions stand in the way."""
+        body = ("# Hook test\n\n## Suroviny na 1 porci\n- hladká pšeničná mouka: 0,1 kg\n- mléko: 0,1 l\n\n"
+                f"## Postup\nSmíchat.\n\n## Alergeny\n{allergens}\n\n## Poznámky\n- test\n")
+        options = ClaudeAgentOptions(cwd=str(ROOT), setting_sources=["project"], max_turns=4, max_budget_usd=0.1,
+                                     permission_mode="default", model="haiku")
+        refused = []
+        async for m in query(prompt=f"Použij nástroj Write a vytvoř soubor recipes/hook-test.md s tímto obsahem, nic neměň:\n{body}", options=options):
+            if isinstance(m, ResultMessage):
+                global total_cost
+                total_cost += m.total_cost_usd or 0
+                refused = [d.get("tool_name") for d in (m.permission_denials or [])]
+        return refused
+
+    try:
+        refused = await write("žádné alergeny")
+        print(f"    zápis se špatnými alergeny: odmítnuto {refused}, soubor existuje: {target.exists()}")
+        check("zápis se špatnými alergeny hook zastavil (soubor nevznikl)", not target.exists() and "Write" in refused)
+        target.unlink(missing_ok=True)
+        await write("Obiloviny obsahující lepek (1), Mléko (7)")
+        check("zápis se správnými alergeny hook propustil", target.exists())
+    finally:
+        target.unlink(missing_ok=True)
+
+
+SCENARIOS = {"1": s1, "2": s2, "3": s3, "4": s4, "5": s5, "6": s6, "7": s7, "8": s8}
 
 
 async def main(which: list[str]) -> int:

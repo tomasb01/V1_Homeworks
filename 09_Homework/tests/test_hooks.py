@@ -106,3 +106,11 @@ def test_the_settings_keep_the_agents_out_of_the_code_and_the_data():
     for folder in ("mcp_server", "data", "app", "tests", "scripts", "logs", ".claude/hooks"):
         assert f"Read(./{folder}/**)" in deny, folder
     assert "Read(./.env)" in deny and "bypassPermissions" not in json.dumps(settings)
+
+
+def test_settings_has_a_prompt_hook_that_checks_allergens_before_a_recipe_is_written():
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    hooks = [h for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"] if h["type"] == "prompt"]
+    [entry] = [e for e in settings["hooks"]["PreToolUse"] if any(h["type"] == "prompt" for h in e["hooks"])]
+    assert entry["matcher"] == "Write" and len(hooks) == 1
+    assert "$ARGUMENTS" in hooks[0]["prompt"] and "Alergeny" in hooks[0]["prompt"] and '"ok"' in hooks[0]["prompt"]

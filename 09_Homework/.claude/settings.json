@@ -48,6 +48,17 @@
             "statusMessage": "Kontrola zápisu do receptů..."
           }
         ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "Jsi kontrolor alergenů v kuchyni restaurace. Posuzuješ tento zápis souboru:\n$ARGUMENTS\n\nPokud nejde o zápis receptu do složky recipes/ (soubor končí na .md), odpověz {\"ok\": true}.\nJinak porovnej sekci 'Suroviny' se sekcí 'Alergeny'. Alergeny EU: 1 lepek (pšenice, žito, ječmen, oves), 2 korýši, 3 vejce, 4 ryby, 5 arašídy, 6 sója, 7 mléko, 8 skořápkové plody, 9 celer, 10 hořčice, 11 sezam, 12 oxid siřičitý, 13 vlčí bob, 14 měkkýši. Posuzuj jen suroviny, u kterých je alergen jednoznačný z jejich názvu (například mouka, mléko, máslo, vejce, strouhanka, ořechy, ryba); u složených výrobků (omáčky, směsi, hotové těsto) složení neznáš, takže je neposuzuj. Když některá taková surovina obsahuje alergen, který v sekci Alergeny chybí (nebo je tam napsáno, že žádné nejsou), odpověz {\"ok\": false, \"reason\": \"<česky: která surovina, jaký alergen chybí>\"}. Když alergeny sedí, odpověz {\"ok\": true}. Odpověz pouze tímto JSON.",
+            "timeout": 30,
+            "statusMessage": "Kontrola alergenů v receptu..."
+          }
+        ]
       }
     ],
     "PostToolUse": [

@@ -187,3 +187,10 @@ async def test_a_missing_permission_tells_the_user_to_trust_the_folder():
 
 async def test_other_refusals_keep_their_own_text():
     assert runner.blocked_message("BLOCKED by the recipe guard: zápis jen do recipes/") == "BLOCKED by the recipe guard: zápis jen do recipes/"
+
+
+def test_a_prompt_hook_verdict_is_shown_without_the_text_of_its_prompt():
+    body = ("PreToolUse:Write hook error: [Jsi kontrolor alergenů ... Odpověz pouze tímto JSON.]: "
+            "Surovina 'mléko' obsahuje alergen 7, ale sekce Alergeny uvádí 'žádné alergeny'.")
+    shown = runner.blocked_message(body)
+    assert shown == "Kontrola hookem: Surovina 'mléko' obsahuje alergen 7, ale sekce Alergeny uvádí 'žádné alergeny'."

@@ -22,6 +22,9 @@
   .ans { white-space: pre-wrap; min-height: 1.5em; margin-top: 6px } .meta { color: var(--mut); font-size: .85rem }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 10px }
   #newchat { flex: 0 0 auto; padding: 4px 12px; font-size: .9rem }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px } th, td { border-bottom: 1px solid var(--line); padding: 4px 8px; text-align: left }
+  td.n, th.n { text-align: right } tfoot td { font-weight: 600 } .order-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px }
+  .order-row input { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px } .order-row button { flex: 0 0 auto }
   code { background: #f1ece4; padding: 1px 5px; border-radius: 4px }
 </style>
 <main>
@@ -37,6 +40,12 @@
 
   <div class="buttons" id="buttons"></div>
   <div id="problems"></div>
+
+  <div class="card"><b>Objednávka jako tabulka</b> <span class="mut">(agent 2, strukturovaný výstup)</span>
+    <div class="order-row"><input id="week" list="weeks" placeholder="pondělí týdne, např. 2026-12-28" size="30">
+      <datalist id="weeks"><option value="2026-12-14"><option value="2026-12-21"><option value="2026-12-28"></datalist>
+      <button id="orderbtn" type="button">Zobrazit tabulku</button></div>
+    <div id="ordertable"></div></div>
 </main>
 <script>
   const $ = id => document.getElementById(id);
@@ -115,5 +124,31 @@
     }
     else if (ev.type === 'error') problem('err', ev.message);
   }
+
+  const money = n => Number(n).toLocaleString('cs-CZ', { maximumFractionDigits: 2 });
+  const STATUS = { draft: 'návrh', approved: 'schváleno', sent: 'odesláno', rejected: 'zamítnuto' };
+  $('orderbtn').onclick = async () => {
+    const box = $('ordertable'); box.textContent = 'Načítám…'; $('orderbtn').disabled = true;
+    try {
+      const r = await (await fetch('/api/order', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                  body: JSON.stringify({ week_start: $('week').value }) })).json();
+      box.innerHTML = '';
+      if (r.error) { box.append(el('msg-err card', r.error)); return; }
+      const o = r.order;
+      if (!o.found) { box.append(el('mut', o.message || 'Objednávka na tento týden neexistuje.')); return; }
+      const t = document.createElement('table');
+      t.innerHTML = '<thead><tr><th>Dodavatel</th><th>Surovina</th><th class="n">Množství</th><th class="n">Cena (Kč)</th></tr></thead>';
+      const body = document.createElement('tbody');
+      (o.lines || []).forEach(l => { const tr = document.createElement('tr');
+        [l.supplier, l.ingredient, `${money(l.qty)} ${l.unit}`, money(l.price_czk)].forEach((v, i) => { const td = document.createElement('td'); td.textContent = v; if (i > 1) td.className = 'n'; tr.append(td); });
+        body.append(tr); });
+      t.append(body);
+      const foot = document.createElement('tfoot'); foot.innerHTML = '<tr><td colspan="3">Celkem</td><td class="n"></td></tr>';
+      foot.querySelector('.n').textContent = money(o.total_czk ?? 0); t.append(foot);
+      box.append(el('mut', `Týden od ${o.week_start}, stav: ${STATUS[o.status] || o.status}${o.note ? ' – ' + o.note : ''}`), t,
+                 el('mut meta', `Hotovo: ${r.seconds} s, cena ${r.cost_usd.toFixed(4)} USD`));
+    } catch (e) { box.innerHTML = ''; box.append(el('msg-err card', 'Spojení se serverem se přerušilo.')); }
+    finally { $('orderbtn').disabled = false; }
+  };
 </script>
 </html>

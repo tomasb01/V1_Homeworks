@@ -17,14 +17,14 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 
-from app import runner
+from app import order_table, runner
 
 STATIC = Path(__file__).resolve().parent / "static"
 load_dotenv(runner.PROJECT / ".env")                 # ANTHROPIC_API_KEY lives in .env, which is not in git
 MAX_PARALLEL_RUNS = 3
 
 
-def create_app(run_agent=runner.run_agent) -> Starlette:
+def create_app(run_agent=runner.run_agent, fetch_order=order_table.fetch_order) -> Starlette:
     slots = asyncio.Semaphore(MAX_PARALLEL_RUNS)
 
     async def index(_: Request):
@@ -51,10 +51,21 @@ def create_app(run_agent=runner.run_agent) -> Starlette:
 
         return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
+    async def order(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "Neplatný požadavek."}, status_code=400)
+        if slots.locked():
+            return JSONResponse({"error": "Právě běží několik agentů. Zkuste to za chvíli."})
+        async with slots:
+            return JSONResponse(await fetch_order(str(body.get("week_start", ""))))
+
     async def healthz(_: Request):
         return PlainTextResponse("ok")
 
     return Starlette(routes=[Route("/", index), Route("/api/agents", agents), Route("/api/run", run, methods=["POST"]),
+                             Route("/api/order", order, methods=["POST"]),
                              Route("/healthz", healthz)])
 
 

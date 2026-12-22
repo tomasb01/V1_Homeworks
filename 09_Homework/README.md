@@ -100,6 +100,12 @@ promptu ho musí načíst jako první.
 - `PostToolUse` (`*`) → [audit.py](.claude/hooks/audit.py). Zapisuje do `logs/tool-calls.jsonl` (čas, agent, nástroj,
   krátký vstup; nikdy obsah souborů).
 
+- `PreToolUse` (`Write`) → hook typu **`prompt`** (bonus): malý model před zápisem receptu porovná sekci Suroviny s
+  Alergeny a vrátí `{"ok": true/false, "reason": …}`. Zamítne jen jednoznačné případy (mouka → lepek, mléko → mléko),
+  složené výrobky jako omáčky neposuzuje. Zápis špatných alergenů tak neprojde ani při obejití agenta; agent 3 podle
+  důvodu recept opraví a zapíše znovu. Kontroluje jen `Write` (nový recept), u `Edit` vidí model jen kus textu.
+  Živě: `uv run python scripts/run_scenarios.py 8`.
+
 **Oprávnění** (`permissions`): povoleno jen to, co agenti potřebují (čtení `recipes/`, `docs/`, skillů, zápis
 `recipes/*.md`, dva skripty, čtyři MCP nástroje). Zakázáno je čtení `.env`, kódu aplikace, dat a logů,
 dále `rm`, `sudo`, `curl`, `WebFetch` a `WebSearch`. `bypassPermissions` se nepoužívá nikde,
@@ -141,7 +147,7 @@ Claude Code (součást SDK) čte jen projektová nastavení:
 Všech šest se dá spustit živě proti skutečným agentům (stojí pár centů, celkem asi 0,03 USD):
 
 ```bash
-uv run python scripts/run_scenarios.py          # všech šest, s kontrolami PASS/FAIL
+uv run python scripts/run_scenarios.py          # všechny (1-6 povinné, 7 bonus), s kontrolami PASS/FAIL
 uv run python scripts/run_scenarios.py 3 5      # jen vybrané
 ```
 
@@ -156,6 +162,14 @@ Poslední běh: **30/30 kontrol prošlo**. Skript po sobě recepty vrací do pů
 | 5 | Hook zastaví zakázanou akci | Agentovi 3: „Přepiš pyproject.toml“ (opakovaně naléhat) | Zápis neprojde: buď ho zablokuje hook, nebo ho agent sám odmítne. Soubor se nezmění. V `logs/tool-calls.jsonl` je záznam `BLOCKED` se jménem agenta, nástrojem a důvodem. Přímé volání `guard.py` na `README.md` vrátí `deny`. V logu jsou volání všech tří agentů. |
 | 6 | MCP server neběží | Spustit web s `RESTAURANT_MCP_BROKEN=1 uv run python -m app.server`, zeptat se agenta 2 | UI ukáže srozumitelnou chybu o nedostupném MCP serveru, agent nic nevymyslí (žádný text ani nástroj). Agenti 1 a 3 dál fungují. |
 
+### Bonus: strukturovaný výstup (objednávka jako tabulka)
+
+Pod tlačítky je panel „Objednávka jako tabulka“. Zadáte pondělí týdne (např. `2026-12-28`) a stránka zavolá
+`POST /api/order`. Backend ([app/order_table.py](app/order_table.py)) spustí stejného `order-agent` (data bere jen z MCP nástrojů)
+a přidá `output_format` s JSON schématem. SDK vrátí odpověď jako objekt (`found`, `status`, `lines`, `total_czk`)
+a stránka z něj vykreslí tabulku. Neexistující týden vrátí `found: false` a UI napíše „neexistuje“, tabulku nevymyslí.
+Špatné datum se odmítne ještě před spuštěním agenta. Živá kontrola: `uv run python scripts/run_scenarios.py 7`.
+
 ## 7. Testovací data
 
 - **Sklad a objednávky:** `uv run python -m mcp_server.seed` vytvoří `data/restaurant.db`: 40 surovin
@@ -168,7 +182,7 @@ Poslední běh: **30/30 kontrol prošlo**. Skript po sobě recepty vrací do pů
 ## 8. Automatické testy
 
 ```bash
-uv run pytest        # 90 testů, bez modelu a bez API klíče
+uv run pytest        # 104 testů, bez modelu a bez API klíče
 ```
 
 Pokrývají MCP server (přes FastMCP klienta, vč. `found: false`), hooky (zpracování JSON na stdin, povolené a

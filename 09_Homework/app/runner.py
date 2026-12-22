@@ -89,6 +89,8 @@ TRUST_HINT = ("Složka pravděpodobně ještě není důvěryhodná, proto Claud
 
 def blocked_message(body: str) -> str:
     """The text shown for a refused tool call; a missing permission usually means the folder was never trusted."""
+    if "hook error: [" in body and "]: " in body:          # a prompt hook: the text of its prompt comes first, the verdict last
+        return "Kontrola hookem: " + body.rsplit("]: ", 1)[1].strip()[:300]
     if "haven't granted" in body or "requested permissions" in body:
         return f"{body[:200]} {TRUST_HINT}"
     return body[:300]
