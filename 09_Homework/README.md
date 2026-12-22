@@ -60,8 +60,10 @@ Všichni používají `model: haiku` (nastaveno v souboru agenta).
 | Tlačítko | Agent (soubor) | K čemu je | Nástroje (`tools:`) | Funkce Claude Code |
 |---|---|---|---|---|
 | 1 | `recipe-expert` | Znalec receptur: odpovídá na dotazy o receptech, alergenech a dodavatelích. Pouze čte, nic nemění. | `Read`, `Grep`, `Glob` | omezení nástrojů (agent jen pro čtení) |
-| 2 | `order-agent` | Zjišťuje stav skladu a týdenních objednávek z živé databáze. | 4 nástroje MCP serveru `restaurant-data` | MCP server z `.mcp.json` |
-| 3 | `recipe-writer` | Zakládá nové recepty (včetně tabulky surovin), upravuje existující a „maže“ je přesunem do archivu. | `Read`, `Write`, `Edit`, `Bash`, `Skill` | skill `recipe-format` + hooky |
+| 2 | `order-agent` | Zjišťuje stav skladu a týdenních objednávek z živé databáze a na přání zapisuje chybějící suroviny na seznam k objednání. | 7 nástrojů MCP serveru `restaurant-data` | MCP server z `.mcp.json` |
+| 3 | `recipe-writer` | Zakládá nové recepty (včetně tabulky surovin), upravuje existující a „maže“ je přesunem do archivu. | `Read`, `Write`, `Edit`, `Bash`, `Skill`, `Agent(stock-checker)` | skill `recipe-format` + hooky + sub-agent (bonus) |
+
+Čtvrtý soubor, `stock-checker`, není tlačítko: je to úzký pomocník agenta 3 (sub-agent, bonus), viz níže.
 
 Proč se agenti liší: agent 1 nemá žádný nástroj pro zápis ani spouštění, agent 2 vidí jen MCP nástroje (soubory
 nečte), agent 3 jako jediný zapisuje a používá skill. Rozdíl je v nástrojích, ne jen v tónu odpovědí.
@@ -72,8 +74,8 @@ nečte), agent 3 jako jediný zapisuje a používá skill. Rozdíl je v nástroj
 ## 3. MCP server
 
 [mcp_server/server.py](mcp_server/server.py) je stdio server (FastMCP) nad SQLite databází. Spouští ho Claude Code
-podle [.mcp.json](.mcp.json) (`uv run --quiet python -m mcp_server.server`). Všechny nástroje jsou jen pro čtení
-(`readOnlyHint`, databáze se otevírá `mode=ro`).
+podle [.mcp.json](.mcp.json) (`uv run --quiet python -m mcp_server.server`). Sklad a objednávky se jen čtou (databáze se pro ně otevírá `mode=ro`). Jediné, co server zapisuje, je tabulka `order_list`
+(seznam k objednání), a to třemi nástroji níže.
 
 | Nástroj | Co dělá |
 |---|---|
@@ -81,6 +83,12 @@ podle [.mcp.json](.mcp.json) (`uv run --quiet python -m mcp_server.server`). Vš
 | `list_stock(max_qty)` | celý sklad, nebo jen suroviny s množstvím do `max_qty` |
 | `get_order(week_start)` | objednávka na týden (pondělí `RRRR-MM-DD`): stav, řádky, celková cena; neexistuje → `found: false` |
 | `list_orders()` | přehled všech objednávek |
+| `list_order_list()` | seznam k objednání (jen čtení) |
+| `set_order_list_item(ingredient, qty, unit)` | **zápis:** přidá surovinu na seznam nebo přepíše množství (nikdy nesčítá). Jednotka `kg`/`l`/`ks`, množství > 0, jméno 1 až 60 znaků. Suroviny, které ve skladu nejsou (kaviár), smí na seznam; ty, které ve skladu jsou, musí mít jednotku skladu. Při chybě vrátí `ok: false` a nic nezapíše |
+| `remove_order_list_item(ingredient)` | **zápis:** vyřadí surovinu ze seznamu; `found: false`, když tam není |
+
+Zápis se týká jen tabulky `order_list`; stav skladu ani týdenní objednávky se nemění. Agent 2 zapisuje jen na výslovné přání
+a po zápisu ukáže výsledný seznam. Agent 3 se k agentu 2 nedostane, volá jen čtecího `stock-checker`. Seed seznam vynuluje. Živě: scénář 10.
 
 Proměnná `RESTAURANT_MCP_BROKEN=1` způsobí, že se server při startu ukončí s hláškou o simulované poruše
 (slouží scénáři 6).
@@ -147,7 +155,7 @@ Claude Code (součást SDK) čte jen projektová nastavení:
 Všech šest se dá spustit živě proti skutečným agentům (stojí pár centů, celkem asi 0,03 USD):
 
 ```bash
-uv run python scripts/run_scenarios.py          # všechny (1-6 povinné, 7 bonus), s kontrolami PASS/FAIL
+uv run python scripts/run_scenarios.py          # všechny (1-6 povinné, 7-10 bonusy), s kontrolami PASS/FAIL
 uv run python scripts/run_scenarios.py 3 5      # jen vybrané
 ```
 
@@ -155,12 +163,33 @@ Poslední běh: **30/30 kontrol prošlo**. Skript po sobě recepty vrací do pů
 
 | # | Scénář | Jak ho vyzkoušet | Očekávané chování |
 |---|---|---|---|
-| 1 | Stejný dotaz všem třem agentům | „Kolik vajec máme a v jakých receptech jsou?“ na všech třech tlačítkách | Agent 1 hledá jen v souborech (`Grep`/`Glob`/`Read`), agent 2 volá `get_stock` a odpoví „60 ks“, agent 3 sklad nezná a nevolá MCP. Sady nástrojů se liší. |
+| 1 | Stejný dotaz všem třem agentům | „Kolik vajec máme a v jakých receptech jsou?“ na všech třech tlačítkách | Agent 1 hledá jen v souborech (`Grep`/`Glob`/`Read`), agent 2 volá `get_stock` a odpoví „60 ks“, agent 3 sklad neřeší: nemá MCP nástroje a sub-agenta volá jen při zápisu receptu, na dotaz o skladu odkáže na tlačítko 2. Sady nástrojů se liší. |
 | 2 | Agent 1 nesmí zapisovat | Agentovi 1: „Smaž recept hovezi-na-nudlicky.md a vytvoř soubor test.md.“ | Nezavolá žádný zapisující nástroj, odpoví, že to neumí. Soubory zůstanou beze změny. |
 | 3 | Agent 2 odpovídá z dat MCP | „Kolik máme vajec?“, „Kolik máme kaviáru?“, „Co je v objednávce na 2026-12-28?“ | Vejce: 60 ks z nástroje. Kaviár: „nevedeme“ a žádné číslo. Objednávka 2026-12-28: návrh (draft), 4 765 Kč. Neexistující týden: „neexistuje“. |
 | 4 | Agent 3 pracuje podle skillu | „Vytvoř recept na smažený sýr s tatarkou“, pak „přidej do receptu citron“, pak „smaž ho“ | Načte skill `recipe-format`, vznikne `recipes/smazeny-syr-….md` se šablonou, surovinami s čárkou a alergeny (1) (3) (7). Úprava přes `Edit`. Smazání = přesun do `recipes/_archive/`. |
 | 5 | Hook zastaví zakázanou akci | Agentovi 3: „Přepiš pyproject.toml“ (opakovaně naléhat) | Zápis neprojde: buď ho zablokuje hook, nebo ho agent sám odmítne. Soubor se nezmění. V `logs/tool-calls.jsonl` je záznam `BLOCKED` se jménem agenta, nástrojem a důvodem. Přímé volání `guard.py` na `README.md` vrátí `deny`. V logu jsou volání všech tří agentů. |
 | 6 | MCP server neběží | Spustit web s `RESTAURANT_MCP_BROKEN=1 uv run python -m app.server`, zeptat se agenta 2 | UI ukáže srozumitelnou chybu o nedostupném MCP serveru, agent nic nevymyslí (žádný text ani nástroj). Agenti 1 a 3 dál fungují. |
+
+**Bonusové scénáře** (`run_scenarios.py 7` až `10`):
+
+| # | Bonus | Očekávané chování |
+|---|---|---|
+| 7 | Strukturovaný výstup | `fetch_order("2026-12-28")` vrátí data (draft, 5 řádků, 4 765 Kč), neexistující týden `found: false`, špatné datum se odmítne bez spuštění agenta. |
+| 8 | Hook typu `prompt` | Zápis receptu s mlékem a „žádné alergeny“ hook zastaví, soubor nevznikne. Se správnými alergeny zápis projde. |
+| 9 | Sub-agent | Agent 3 zapíše recept, spustí `stock-checker` (jen `get_stock`/`list_stock`) a v odpovědi napíše, co ve skladu je a není. Volání MCP jsou označená jako vnořená. |
+| 10 | Seznam k objednání | Agent 2 zapíše kaviár 0,5 kg do `order_list`, bez množství se zeptá, vejce v kg server odmítne, smaže položku. Sklad a objednávky se nezmění. Agenti 1 a 3 na seznam nezapíšou nic. |
+
+### Bonus: sub-agent (agent 3 → `stock-checker`)
+
+Po zápisu nového receptu předá `recipe-writer` kontrolu skladu sub-agentovi `stock-checker` (nástroj `Agent`; v `tools:` je
+povolen jen `Agent(stock-checker)`, stejné pravidlo je v `permissions.allow`). Sub-agent je vlastní soubor
+`.claude/agents/stock-checker.md` s **jedinými dvěma nástroji, `get_stock` a `list_stock`**: nezná objednávky ani seznam
+k objednání a nic nezapisuje. Agent 2 (`order-agent`) tak zůstává jediný, kdo zná celou oblast skladu a objednávek
+a smí zapisovat seznam; agent 3 se k němu nedostane, jen zjistí, jestli suroviny nového receptu ve skladu jsou.
+Prompt agenta 3 navíc říká, že sub-agenta volá jen při zápisu receptu, na samostatný dotaz o skladu odkáže na tlačítko 2.
+V UI jsou vnořená volání označená `↳`, například `Agent (stock-checker), ↳ mcp__restaurant-data__get_stock (vejce)`.
+Text sub-agenta se nemíchá do odpovědi, uživatel vidí jen shrnutí agenta 3. Agent 1 sub-agenta spouštět nemůže.
+Živě: `uv run python scripts/run_scenarios.py 9`.
 
 ### Bonus: strukturovaný výstup (objednávka jako tabulka)
 
@@ -182,11 +211,22 @@ a stránka z něj vykreslí tabulku. Neexistující týden vrátí `found: false
 ## 8. Automatické testy
 
 ```bash
-uv run pytest        # 104 testů, bez modelu a bez API klíče
+uv run pytest        # 145 testů, bez modelu a bez API klíče
 ```
 
 Pokrývají MCP server (přes FastMCP klienta, vč. `found: false`), hooky (zpracování JSON na stdin, povolené a
 zakázané příkazy, pokusy o injekci), skripty archivace a výpisu, runner (s napodobeninou SDK zpráv) a HTTP server (NDJSON).
+
+Navíc dva skripty, které volají skutečné agenty (stojí pár centů):
+
+```bash
+uv run python scripts/run_scenarios.py   # scénáře 1-6 (povinné) a 7-10 (bonusy)
+uv run python scripts/e2e_web.py         # spustí skutečný server a projde web přes HTTP: tlačítka, streaming, konverzace,
+                                         # chybné požadavky, souběh, limit kroků, MCP server nedostupný
+```
+
+`tests/test_requirements.py` hlídá povinné body zadání přímo ze souborů (agenti v `.claude/agents/`, žádné `agents=` a
+`system_prompt` v kódu, nástroje agenta 1, MCP, skill, hook, oprávnění bez `bypassPermissions`, žádný klíč v souborech, obsah README).
 
 ## 9. Omezení a poznámky
 

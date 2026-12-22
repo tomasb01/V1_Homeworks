@@ -194,3 +194,40 @@ def test_a_prompt_hook_verdict_is_shown_without_the_text_of_its_prompt():
             "Surovina 'mléko' obsahuje alergen 7, ale sekce Alergeny uvádí 'žádné alergeny'.")
     shown = runner.blocked_message(body)
     assert shown == "Kontrola hookem: Surovina 'mléko' obsahuje alergen 7, ale sekce Alergeny uvádí 'žádné alergeny'."
+
+
+# ---------------------------------------------------------------- bonus: a sub-agent does part of the work
+
+async def test_the_text_of_a_sub_agent_stays_out_of_the_answer_and_its_tools_are_marked():
+    sub_text = AssistantMessage(content=[TextBlock(text="TEXT SUB-AGENTA")], model="m", parent_tool_use_id="toolu_1")
+    sub_tool = AssistantMessage(content=[ToolUseBlock(id="t2", name="mcp__restaurant-data__get_stock", input={"ingredient": "vejce"})],
+                                model="m", parent_tool_use_id="toolu_1")
+    sub_piece = StreamEvent(uuid="u", session_id="s", parent_tool_use_id="toolu_1",
+                            event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": "KOUSEK SUB-AGENTA"}})
+    out = await events("3", "dotaz", script(
+        init(),
+        assistant(ToolUseBlock(id="toolu_1", name="Agent", input={"subagent_type": "order-agent", "prompt": "sklad"})),
+        sub_tool, sub_piece, sub_text,
+        assistant(TextBlock(text="Hotovo, vejce jsou skladem.")), result()))
+    tools = [(e["name"], e["input"], e["sub"]) for e in out if e["type"] == "tool"]
+    assert tools == [("Agent", "order-agent", False), ("mcp__restaurant-data__get_stock", "vejce", True)]
+    text = "".join(e["text"] for e in out if e["type"] == "text")
+    assert text == "Hotovo, vejce jsou skladem." and "SUB-AGENTA" not in text
+
+
+async def test_an_agent_that_ends_without_any_text_does_not_leave_the_answer_empty():
+    out = await events("3", "dotaz", script(init(), result()))
+    texts = [e["text"] for e in out if e["type"] == "text"]
+    assert len(texts) == 1 and "bez textové odpovědi" in texts[0] and out[-1]["type"] == "done"
+
+
+async def test_a_normal_answer_gets_no_extra_notice():
+    out = await events("3", "dotaz", script(init(), piece("Hotovo."), assistant(TextBlock(text="Hotovo.")), result()))
+    assert "".join(e["text"] for e in out if e["type"] == "text") == "Hotovo."
+
+
+async def test_an_invalid_key_becomes_a_czech_message_and_is_not_shown_as_an_answer():
+    bad = AssistantMessage(content=[TextBlock(text="Invalid API key · Fix external API key")], model="m", error="authentication_failed")
+    out = await events("1", "dotaz", script(init(), bad, result(is_error=True, subtype="success", result="Invalid API key · Fix external API key")))
+    assert [e["type"] for e in out] == ["start", "error"]
+    assert "ANTHROPIC_API_KEY" in out[-1]["message"] and ".env" in out[-1]["message"]

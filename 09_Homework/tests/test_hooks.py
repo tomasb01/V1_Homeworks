@@ -114,3 +114,27 @@ def test_settings_has_a_prompt_hook_that_checks_allergens_before_a_recipe_is_wri
     [entry] = [e for e in settings["hooks"]["PreToolUse"] if any(h["type"] == "prompt" for h in e["hooks"])]
     assert entry["matcher"] == "Write" and len(hooks) == 1
     assert "$ARGUMENTS" in hooks[0]["prompt"] and "Alergeny" in hooks[0]["prompt"] and '"ok"' in hooks[0]["prompt"]
+
+
+def test_recipe_writer_may_hand_work_to_exactly_one_read_only_sub_agent():
+    agent = (ROOT / ".claude" / "agents" / "recipe-writer.md").read_text()
+    assert "Agent(stock-checker)" in agent.split("---")[1]                     # in tools:, and only this agent
+    assert "Agent(stock-checker)" in json.loads((ROOT / ".claude" / "settings.json").read_text())["permissions"]["allow"]
+    expert = (ROOT / ".claude" / "agents" / "recipe-expert.md").read_text().split("---")[1]
+    assert "Agent" not in expert                                            # the read-only agent cannot start anyone
+    helper = (ROOT / ".claude" / "agents" / "stock-checker.md").read_text().split("---")[1]
+    tools = [t.strip() for t in next(l for l in helper.splitlines() if l.startswith("tools:"))[6:].split(",")]
+    assert tools == ["mcp__restaurant-data__get_stock", "mcp__restaurant-data__list_stock"]    # no orders, no order list, no writing
+    assert all(t in json.loads((ROOT / ".claude" / "settings.json").read_text())["permissions"]["allow"] for t in tools)
+    assert "Agent" not in tools
+
+
+def test_order_agent_may_write_only_the_order_list_and_agent_3_cannot_reach_it():
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    agent = (ROOT / ".claude" / "agents" / "order-agent.md").read_text()
+    tools = [t.strip() for t in next(l for l in agent.splitlines() if l.startswith("tools:"))[6:].split(",")]
+    assert sorted(t.rsplit("__", 1)[1] for t in tools) == sorted(
+        ["get_stock", "list_stock", "get_order", "list_orders", "list_order_list", "set_order_list_item", "remove_order_list_item"])
+    assert all(t in settings["permissions"]["allow"] for t in tools)
+    writer = (ROOT / ".claude" / "agents" / "recipe-writer.md").read_text().split("---")[1]
+    assert "order-agent" not in writer                                      # it can start only the read-only stock-checker

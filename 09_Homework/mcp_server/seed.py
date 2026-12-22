@@ -34,6 +34,13 @@ CREATE TABLE order_lines (
     unit        TEXT NOT NULL,
     price_czk   REAL NOT NULL
 );
+CREATE TABLE order_list (                -- what the kitchen still has to order; the only table the MCP server writes to
+    key         TEXT PRIMARY KEY,       -- ingredient without diacritics and case: one row per ingredient
+    ingredient  TEXT NOT NULL,
+    qty         REAL NOT NULL CHECK (qty > 0),
+    unit        TEXT NOT NULL CHECK (unit IN ('kg', 'l', 'ks')),
+    added_at    TEXT NOT NULL
+);
 """
 
 # ingredient, quantity in stock, unit

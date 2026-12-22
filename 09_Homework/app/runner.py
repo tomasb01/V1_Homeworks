@@ -7,7 +7,7 @@ This code defines no agent: no `agents=`, no `system_prompt`.
 Events (one dict each; "done" carries session_id - send it back to continue the same conversation):
     {"type": "start", "agent": "recipe-expert"}
     {"type": "text", "text": "..."}                       a piece of the answer, as it is written
-    {"type": "tool", "name": "Read", "input": "..."}      a tool the agent called
+    {"type": "tool", "name": "Read", "input": "...", "sub": false}   a tool the agent called ("sub": a sub-agent called it)
     {"type": "blocked", "name": "Write", "message": ".."} a tool call that a hook or a permission stopped
     {"type": "done", "turns": 3, "cost_usd": 0.004, "seconds": 5.1}
     {"type": "error", "message": "..."}                   something went wrong, in plain Czech
@@ -66,7 +66,7 @@ def build_options(agent_name: str, session_id: str | None = None) -> ClaudeAgent
 
 
 def short(args: dict) -> str:
-    for key in ("file_path", "command", "pattern", "path", "ingredient", "week_start", "skill", "max_qty"):
+    for key in ("file_path", "command", "pattern", "path", "ingredient", "week_start", "skill", "subagent_type", "max_qty"):
         if args.get(key) not in (None, ""):
             return str(args[key])[:100]
     return ""
@@ -122,6 +122,7 @@ async def run_agent(button: str, prompt: str, query_fn: Callable = query, sessio
     yield {"type": "start", "agent": agent["name"], "label": agent["label"]}
     tool_names: dict[str, str] = {}          # tool_use_id -> name, to say which call was blocked
     got_pieces = False                       # did this message already stream as pieces?
+    said_something = False                   # did the main agent write any text at all?
     try:
         async with contextlib.aclosing(query_fn(prompt=prompt, options=build_options(agent["name"], session_id))) as stream:
             async for message in stream:
@@ -136,16 +137,23 @@ async def run_agent(button: str, prompt: str, query_fn: Callable = query, sessio
                 elif isinstance(message, StreamEvent):
                     event = message.event or {}
                     delta = event.get("delta") or {}
+                    if message.parent_tool_use_id:        # a sub-agent is talking: its text goes to the main agent, not to the page
+                        continue
                     if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta" and delta.get("text"):
                         got_pieces = True
+                        said_something = True
                         yield {"type": "text", "text": delta["text"]}
                 elif isinstance(message, AssistantMessage):
+                    sub = bool(message.parent_tool_use_id)
+                    if message.error:                     # e.g. an invalid key: the text of the message is an error, not an answer
+                        continue
                     for block in message.content:
-                        if isinstance(block, TextBlock) and not got_pieces and block.text:
+                        if isinstance(block, TextBlock) and not sub and not got_pieces and block.text:
+                            said_something = True
                             yield {"type": "text", "text": block.text}
                         elif isinstance(block, ToolUseBlock):
                             tool_names[block.id] = block.name
-                            yield {"type": "tool", "name": block.name, "input": short(block.input or {})}
+                            yield {"type": "tool", "name": block.name, "input": short(block.input or {}), "sub": sub}
                     got_pieces = False
                 elif isinstance(message, UserMessage) and isinstance(message.content, list):
                     for block in message.content:
@@ -155,8 +163,12 @@ async def run_agent(button: str, prompt: str, query_fn: Callable = query, sessio
                 elif isinstance(message, ResultMessage):
                     if message.is_error:
                         text = RESULT_PROBLEMS.get(message.subtype) or (message.result or "Agent skončil chybou.")
+                        if any(w in text.lower() for w in ("api key", "authentication", "not logged in", "401")):
+                            text = explain_failure(RuntimeError(text))
                         yield {"type": "error", "message": text}
                     else:
+                        if not said_something:           # never leave the page with an empty answer
+                            yield {"type": "text", "text": "Agent skončil bez textové odpovědi. Zkontrolujte zablokované akce a zkuste dotaz upřesnit."}
                         yield {"type": "done", "turns": message.num_turns, "cost_usd": message.total_cost_usd or 0.0,
                                "seconds": round((message.duration_ms or 0) / 1000, 1),
                                "session_id": message.session_id}

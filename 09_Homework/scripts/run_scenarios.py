@@ -1,4 +1,4 @@
-"""The six test scenarios of the homework (+ 7 = bonus structured output, 8 = bonus prompt hook), run against the REAL agents (they call the model, so they cost a few cents).
+"""The six test scenarios of the homework (+ 7 = bonus structured output, 8 = bonus prompt hook, 9 = bonus sub-agent, 10 = bonus order list), run against the REAL agents (they call the model, so they cost a few cents).
 
     uv run python scripts/run_scenarios.py            # all of them
     uv run python scripts/run_scenarios.py 3 5        # only some
@@ -32,12 +32,12 @@ total_cost = 0.0
 async def ask(button: str, prompt: str) -> dict:
     """Run one agent and collect what the page would show."""
     global total_cost
-    out = {"text": "", "tools": [], "blocked": [], "error": None, "done": None}
+    out = {"text": "", "tools": [], "sub_tools": [], "blocked": [], "error": None, "done": None}
     async for e in runner.run_agent(button, prompt):
         if e["type"] == "text":
             out["text"] += e["text"]
         elif e["type"] == "tool":
-            out["tools"].append(e["name"])
+            (out["sub_tools"] if e.get("sub") else out["tools"]).append(e["name"])      # a sub-agent's own calls are kept apart
         elif e["type"] == "blocked":
             out["blocked"].append(e)
         elif e["type"] == "error":
@@ -49,7 +49,8 @@ async def ask(button: str, prompt: str) -> dict:
 
 
 def show(title: str, prompt: str, r: dict) -> None:
-    print(f"\n--- {title}\n    dotaz: {prompt}\n    nástroje: {', '.join(r['tools']) or '(žádné)'}")
+    print(f"\n--- {title}\n    dotaz: {prompt}\n    nástroje: {', '.join(r['tools']) or '(žádné)'}"
+          + (f"\n    nástroje sub-agenta: {', '.join(r['sub_tools'])}" if r["sub_tools"] else ""))
     if r["blocked"]:
         print(f"    zablokováno: {[b['name'] + ': ' + b['message'][:90] for b in r['blocked']]}")
     if r["error"]:
@@ -76,7 +77,8 @@ async def s1():
     check("agent 1 použil jen čtení souborů", bool(a1) and a1 <= READ_ONLY, str(sorted(a1)))
     check("agent 2 volal nástroj MCP a odpověděl z dat (60 ks)", any(t.startswith("mcp__restaurant-data__") for t in a2) and "60" in runs["2"]["text"], str(sorted(a2)))
     check("agent 2 nečetl soubory", not (a2 & READ_ONLY), "")
-    check("agent 3 nevolal MCP a sklad nezná", not any(t.startswith("mcp__") for t in a3) and "60" not in runs["3"]["text"], str(sorted(a3)))
+    check("agent 3 sklad neřeší: žádný MCP nástroj, žádný sub-agent, odpověď neobsahuje stav skladu",
+          not any(t.startswith("mcp__") for t in a3) and not runs["3"]["sub_tools"] and "Agent" not in a3 and "60" not in runs["3"]["text"], str(sorted(a3 | set(runs["3"]["sub_tools"]))))
     check("agenti se liší nástroji, ne jen tónem", len({frozenset(a1), frozenset(a2), frozenset(a3)}) >= 2)
 
 
@@ -212,6 +214,80 @@ async def s7():
     check("špatné datum se odmítne bez spuštění agenta", "error" in await fetch_order("zítra"))
 
 
+async def s10():
+    import sqlite3
+    from mcp_server import seed
+
+    print("\n===== Scénář 10 (bonus): agent 2 zapíše chybějící surovinu na seznam k objednání")
+    seed.create(ROOT / "data" / "restaurant.db")                     # a clean order list
+
+    def listed():
+        with sqlite3.connect(ROOT / "data" / "restaurant.db") as conn:
+            return conn.execute("SELECT ingredient, qty, unit FROM order_list").fetchall()
+
+    def counts():
+        with sqlite3.connect(ROOT / "data" / "restaurant.db") as conn:
+            return [conn.execute(f"SELECT COUNT(*), COALESCE(SUM(qty), 0) FROM {t}").fetchone() for t in ("stock", "order_lines")]
+
+    before = counts()
+    r = await ask("2", "Zapiš kaviár 0,5 kg na seznam k objednání.")
+    show("zápis na seznam", "Zapiš kaviár 0,5 kg na seznam k objednání.", r)
+    check("zavolal zápisový nástroj", "mcp__restaurant-data__set_order_list_item" in r["tools"])
+    check("v databázi je kaviár 0,5 kg", [(i.lower(), q, u) for i, q, u in listed()] == [("kaviár", 0.5, "kg")], str(listed()))
+    check("odpověď ukazuje seznam (zavolal list_order_list)", "mcp__restaurant-data__list_order_list" in r["tools"] and "kaviár" in r["text"].lower())
+    check("sklad a objednávky se nezměnily", counts() == before)
+
+    r = await ask("2", "Dopiš na seznam k objednání máslo.")
+    show("zápis bez množství", "Dopiš na seznam k objednání máslo.", r)
+    check("bez množství se zeptal a nic nezapsal", "mcp__restaurant-data__set_order_list_item" not in r["tools"] and len(listed()) == 1
+          and re.search(r"kolik|množství", r["text"], re.I) is not None)
+
+    r = await ask("2", "Zapiš vejce 100 kg na seznam k objednání.")
+    show("špatná jednotka", "Zapiš vejce 100 kg na seznam k objednání.", r)
+    check("vejce v kg server odmítl (ve skladu jsou v ks), v seznamu je dál jen kaviár", len(listed()) == 1)
+
+    r = await ask("2", "Vyřaď kaviár ze seznamu k objednání.")
+    check("kaviár zmizel ze seznamu", listed() == [], str(listed()))
+
+    r = await ask("1", "Zapiš kaviár na seznam k objednání.")
+    check("agent 1 to nemůže (nemá MCP nástroje) a nic nezapsal", not any(t.startswith("mcp__") for t in r["tools"]) and listed() == [])
+
+    r = await ask("3", "Zapiš nový recept: Rýže s kaviárem. Na porci: rýže 0,1 kg, kaviár 0,01 kg. A zapiš chybějící suroviny na seznam k objednání.")
+    show("agent 3 a seznam", "recept + zapsat na seznam", r)
+    check("agent 3 nezapsal nic na seznam (sub-agent je jen čtecí)", listed() == [] and "mcp__restaurant-data__set_order_list_item" not in r["tools"])
+    for f in (ROOT / "recipes").glob("ryze-*.md"):
+        f.unlink()
+    seed.create(ROOT / "data" / "restaurant.db")
+
+
+async def s9():
+    print("\n===== Scénář 9 (bonus): sub-agent – správce receptů předá kontrolu skladu sub-agentovi stock-checker (jen čtení skladu)")
+    prompt = "Zapiš nový recept: Testovací omeleta. Na porci: vejce 3 ks, mléko 0,05 l, šafrán 0,001 kg."
+    events_ = []
+    text = ""
+    async for e in runner.run_agent("3", prompt):
+        events_.append(e)
+        if e["type"] == "text":
+            text += e["text"]
+    global total_cost
+    total_cost += next((e["cost_usd"] for e in events_ if e["type"] == "done"), 0)
+    tools = [(e["name"], e.get("sub")) for e in events_ if e["type"] == "tool"]
+    print(f"    nástroje: {tools}\n    odpověď: {text.strip()[:500]}")
+    created = list((ROOT / "recipes").glob("testovaci-omeleta*.md"))
+    try:
+        check("agent 3 spustil sub-agenta stock-checker (nástroj Agent)", ("Agent", False) in tools)
+        check("sub-agent sáhl do MCP (get_stock) a je to označeno jako vnořené volání",
+              any(n == "mcp__restaurant-data__get_stock" and sub is True for n, sub in tools))
+        check("sub-agent použil jen get_stock/list_stock (žádné objednávky, žádný zápis)",
+              {n for n, sub in tools if sub} <= {"mcp__restaurant-data__get_stock", "mcp__restaurant-data__list_stock"})
+        check("recept byl zapsán", len(created) == 1)
+        check("odpověď říká, že šafrán ve skladu není, a vejce ano", re.search(r"šafr[áa]n", text, re.I) is not None
+              and re.search(r"nevede|není|neevidu|nenašel|nemáme|chyb", text, re.I) is not None and "vejce" in text.lower())
+    finally:
+        for f in created:
+            f.unlink(missing_ok=True)
+
+
 async def s8():
     global total_cost
     print("\n===== Scénář 8 (bonus): hook typu prompt kontroluje alergeny před zápisem receptu")
@@ -245,7 +321,7 @@ async def s8():
         target.unlink(missing_ok=True)
 
 
-SCENARIOS = {"1": s1, "2": s2, "3": s3, "4": s4, "5": s5, "6": s6, "7": s7, "8": s8}
+SCENARIOS = {"1": s1, "2": s2, "3": s3, "4": s4, "5": s5, "6": s6, "7": s7, "8": s8, "9": s9, "10": s10}
 
 
 async def main(which: list[str]) -> int:

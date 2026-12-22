@@ -15,7 +15,11 @@
       "mcp__restaurant-data__list_stock",
       "mcp__restaurant-data__get_order",
       "mcp__restaurant-data__list_orders",
-      "Bash(./scripts/list_recipes.sh:*)"
+      "Bash(./scripts/list_recipes.sh:*)",
+      "Agent(stock-checker)",
+      "mcp__restaurant-data__set_order_list_item",
+      "mcp__restaurant-data__remove_order_list_item",
+      "mcp__restaurant-data__list_order_list"
     ],
     "deny": [
       "Read(./.env)",

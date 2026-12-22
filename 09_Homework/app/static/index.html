@@ -114,7 +114,7 @@
     if (ev.type === 'start') ui.who.textContent = `${ev.label} (.claude/agents/${ev.agent}.md)${sessions[button] ? ', navazuje na předchozí odpověď' : ''}`;
     else if (ev.type === 'text') ui.ans.textContent += ev.text;
     else if (ev.type === 'tool') {
-      tools.push(ev.name + (ev.input ? ` (${ev.input})` : ''));
+      tools.push((ev.sub ? '↳ ' : '') + ev.name + (ev.input ? ` (${ev.input})` : ''));
       ui.tl.textContent = 'Nástroje: ' + tools.join(', ');
     }
     else if (ev.type === 'blocked') problem('blocked', `Zablokováno – ${ev.name}: ${ev.message}`);

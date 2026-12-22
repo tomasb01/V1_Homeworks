@@ -26,11 +26,14 @@ async def data(tool, **args):
     return result.data
 
 
-async def test_the_server_offers_four_clearly_named_read_only_tools():
+async def test_the_server_offers_clearly_named_tools_and_only_the_order_list_ones_write():
     async with Client(mcp) as client:
         tools = {t.name: t for t in await client.list_tools()}
-    assert set(tools) == {"get_stock", "list_stock", "get_order", "list_orders"}
-    assert all(t.annotations.read_only_hint for t in tools.values()) and all(t.description for t in tools.values())
+    reading = {"get_stock", "list_stock", "get_order", "list_orders", "list_order_list"}
+    writing = {"set_order_list_item", "remove_order_list_item"}
+    assert set(tools) == reading | writing and all(t.description for t in tools.values())
+    assert all(tools[n].annotations.read_only_hint for n in reading)
+    assert not any(tools[n].annotations.read_only_hint for n in writing)
 
 
 async def test_stock_of_an_ingredient():
@@ -103,3 +106,65 @@ def test_the_mcp_config_passes_only_the_two_settings_the_server_needs():
     from pathlib import Path
     config = json.loads((Path(__file__).resolve().parent.parent / ".mcp.json").read_text())["mcpServers"]["restaurant-data"]
     assert set(config["env"]) == {"RESTAURANT_DB", "RESTAURANT_MCP_BROKEN"} and "KEY" not in json.dumps(config).upper().replace("MCP_BROKEN", "")
+
+
+# ---------------------------------------------------------------- the order list (the only thing the server writes)
+
+def stored(database):
+    import sqlite3
+    with sqlite3.connect(database) as conn:
+        return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("stock", "orders", "order_lines")}
+
+
+async def test_an_ingredient_is_written_to_the_list_and_read_back(database):
+    before = stored(database)
+    done = await data("set_order_list_item", ingredient="Kaviár", qty=0.5, unit="kg")
+    assert done["ok"] and done["stock_now"] is None                      # not in stock at all: fine, that is why it is ordered
+    assert (await data("list_order_list"))["items"][0]["ingredient"] == "Kaviár"
+    assert stored(database) == before                                    # stock and orders were not touched
+
+
+async def test_writing_the_same_ingredient_again_replaces_the_quantity_instead_of_adding_up():
+    await data("set_order_list_item", ingredient="vejce", qty=100, unit="ks")
+    again = await data("set_order_list_item", ingredient="VEJCE", qty=120, unit="ks")
+    assert again["stock_now"] == {"qty": 60.0, "unit": "ks"}
+    items = (await data("list_order_list"))["items"]
+    assert [(i["ingredient"], i["qty"]) for i in items] == [("VEJCE", 120.0)]
+
+
+@pytest.mark.parametrize("args", [
+    dict(ingredient="vejce", qty=10, unit="kg"),          # the stock keeps eggs in pieces
+    dict(ingredient="máslo", qty=0, unit="kg"),
+    dict(ingredient="máslo", qty=-2, unit="kg"),
+    dict(ingredient="máslo", qty=10 ** 9, unit="kg"),
+    dict(ingredient="máslo", qty=1, unit="tuna"),
+    dict(ingredient="   ", qty=1, unit="kg"),
+    dict(ingredient="x" * 61, qty=1, unit="kg"),
+])
+async def test_wrong_input_is_refused_and_nothing_is_written(args):
+    answer = await data("set_order_list_item", **args)
+    assert answer["ok"] is False and answer["message"]
+    assert (await data("list_order_list"))["count"] == 0
+
+
+async def test_an_ingredient_is_taken_off_the_list_and_a_missing_one_is_reported():
+    await data("set_order_list_item", ingredient="kaviár", qty=1, unit="kg")
+    assert (await data("remove_order_list_item", ingredient="Kaviar"))["found"] is True
+    missing = await data("remove_order_list_item", ingredient="kaviár")
+    assert missing["found"] is False and (await data("list_order_list"))["count"] == 0
+
+
+async def test_a_sql_injection_in_the_name_is_just_a_name(database):
+    before = stored(database)
+    await data("set_order_list_item", ingredient="x'); DROP TABLE stock;--", qty=1, unit="kg")
+    assert stored(database) == before
+    assert (await data("list_order_list"))["count"] == 1
+
+
+async def test_an_older_database_without_the_list_still_works(database):
+    import sqlite3
+    with sqlite3.connect(database) as conn:
+        conn.execute("DROP TABLE order_list")
+    assert (await data("list_order_list"))["count"] == 0
+    assert (await data("set_order_list_item", ingredient="mléko", qty=5, unit="l"))["ok"]
+    assert (await data("list_order_list"))["count"] == 1
